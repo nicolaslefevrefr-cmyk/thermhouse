@@ -1,6 +1,6 @@
 // Application shell: project state, model tree, properties, transport bar. The solver runs in the engine (worker).
 import { MATERIALS, MATERIAL_GROUPS, H_PRESETS, LEAKS, CRACKS, QUALITY, leakArea, solidProps } from './library.js';
-import { aabb, applyFix } from './mesher.js';
+import { aabb, applyFix, inPoly, countCells, MESH_LEVELS } from './mesher.js';
 import { analyse, syncRooms, cleanup, geo, clearEnds, setLength, splitWall, planIssues, moveNodes, nextName, newId } from './plan.js';
 import { compile, geoSig, inherited } from './compile.js';
 import { hydrate, syncLevels, levelOf, above, below, slabOf, setAltitude, setHeight, setSlab, addLevel, removeLevel } from './levels.js';
@@ -16,7 +16,7 @@ const $ = s => document.querySelector(s), KEY = 'thermaison.scene.v2', CKEY = 't
 const SIDES = { xmin: 'West (X min)', xmax: 'East (X max)', ymin: 'South (Y min)', ymax: 'North (Y max)', zmin: 'Bottom (Z min)', zmax: 'Top (Z max)' };
 const KCOL = { fan: '#0b7a75', heat: '#d9622b', opening: '#3b82c4', refine: '#7c5cc4', probe: '#17242e', stairs: '#8a6a44' };
 const COND = { temp: ['Set temperature', '#d8431f'], power: ['Heating power', '#e8890c'], flux: ['Heat flux', '#f2b200'], conv: ['Convection', '#2f74c9'], adiabatic: ['Adiabatic', '#8794a0'], supply: ['Air supply', '#0b7a75'], extract: ['Air extract', '#6a4ce2'], leak: ['Air leak', '#0e8fb0'] };
-const IC = { eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', off: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM4 4l16 16"/>', del: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>', x: '<path d="m6 6 12 12M18 6 6 18"/>', play: '<path d="M7 4v16l13-8z"/>', pause: '<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>', chev: '<path d="m8 5 8 7-8 7"/>',
+const IC = { eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', off: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM4 4l16 16"/>', del: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>', x: '<path d="m6 6 12 12M18 6 6 18"/>', play: '<path d="M7 4v16l13-8z"/>', stop: '<path d="M6 6h12v12H6z"/>', eq: '<path d="M3 19C7 19 7 8 13 8h8M13 3.500h8"/>', pause: '<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>', chev: '<path d="m8 5 8 7-8 7"/>',
   select: '<path d="m6 4 12 8-6 1.500L9 19z"/>', wall: '<path d="M4 20 20 4M7.500 20.500l13-13M3.500 16.500l13-13"/>', room: '<path d="M4 5h16v14H4z"/>', door: '<path d="M4 20h16M6 20V4l9 3v13"/>', window: '<path d="M4 5h16v14H4zM12 5v14M4 12h16"/>', opening: '<path d="M3 12h5m8 0h5M8 8v8m8-8v8"/>', dim: '<path d="M4 8v8m16-8v8M4 12h16m-13-3-3 3 3 3m10-6 3 3-3 3"/>', add: '<path d="M12 5v14M5 12h14"/>', slice: '<path d="M5 8l7-4 7 4v8l-7 4-7-4zM5 12l7 4 7-4"/>', zones: '<path d="M12 3c3 4 5 6 5 9a5 5 0 0 1-10 0c0-3 2-5 5-9zM4 21h16"/>', cloud: '<path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.500 4.300 4.300 0 0 0 7 18z"/>', trails: '<path d="M3 9h11a3 3 0 1 0-3-3M3 14h15a3 3 0 1 1-3 3M3 19h7"/>', fit: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>', face: '<path d="m12 3 8 4.500v9L12 21l-8-4.500v-9zM12 12l8-4.500M12 12v9M12 12 4 7.500"/>' };
 const svg = p => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`; return t.content.firstChild; };
 function h(tag, p = {}, ...ch) {
@@ -27,9 +27,9 @@ function h(tag, p = {}, ...ch) {
 const clone = o => JSON.parse(JSON.stringify(o)), r3 = v => Math.round(v * 1000) / 1000;
 
 // ------------------------------------------------------------------ state
-let scene, A, maps = {}, C, cut = false, sel = { ids: [], face: null }, mode = 'model', sub = 'plan', rtab = 'props', surfMode = false, undo = [], redo = [], preview = null, running = false, req = 0, hist, pend = null, sig = '';
+let scene, A, maps = {}, C, cut = false, sel = { ids: [], face: null }, mode = 'model', sub = 'plan', rtab = 'props', surfMode = false, undo = [], redo = [], preview = null, running = false, req = 0, hist, pend = null, sig = '', seeking = false;
 let sim = { mesh: null, data: null, rep: null, sig: null, probes: [], C: null };
-const open = { Project: false, Model: true, Solver: true, Environment: true, 'Displayed field': true, Slices: true, 'Hot and cold zones': true, Cloud: true, 'Air flow': true, Checks: true, Curves: true, 'Power balance': true, 'Air leaks': true, 'Between levels': true }, openT = new Set(['house', 'walls', 'rooms', 'objects']);
+const open = { Calculation: true, Mesh: true, Rooms: true, Project: false, Model: true, Solver: true, Environment: true, 'Displayed field': true, Slices: true, 'Hot and cold zones': true, Cloud: true, 'Air flow': true, Checks: true, Curves: true, 'Power balance': true, 'Air leaks': true, 'Between levels': true }, openT = new Set(['house', 'walls', 'rooms', 'objects']);
 const opSize = Object.fromEntries(Object.entries(OPENINGS).map(([k, o]) => [k, { w: o.w, h: o.h, sill: o.sill }]));
 const resetHist = () => { hist = { x: [], air: [], in: [], out: [], st: [], p: {} }; };
 const snap = () => JSON.stringify(scene); let lastSnap = '';
@@ -154,14 +154,17 @@ const engine = startEngine(onMsg);
 function onMsg(m) {
   if (m.type === 'mesh') { if (m.req) { if (m.req !== req) return; preview = m; } else { preview = m; pend = m; } syncMesh(); renderIssues(); transport(); }
   else if (m.type === 'ready') { sim.mesh = pend.mesh; sim.data = null; syncMesh(true); }
-  else if (m.type === 'blocked') { running = false; view.running = false; sim.sig = null; transport(); setMode('model'); open['Geometry check'] = true; renderLeft(); openPanel('left', true); toast(m.text || 'Simulation blocked: fix the errors listed under Geometry check.'); }
+  else if (m.type === 'blocked') { running = seeking = view.running = false; sim.sig = null; transport(); setMode('model'); open['Geometry check'] = true; renderLeft(); openPanel('left', true); toast(m.text || 'Simulation blocked: fix the errors listed under Geometry check.'); }
+  else if (m.type === 'swap') { sim.mesh = m.mesh; sim.data = null; syncMesh(true); }
+  else if (m.type === 'settled') { running = seeking = view.running = false; transport(); rtab = 'monitor'; renderRhead(); if (innerWidth >= 1100) openPanel('right', true); renderMonitor(true); const r = sim.rep; toast(m.ok ? `Equilibrium found${Number.isFinite(r.Tair) ? `: mean air ${fT(r.Tair)}` : ''}. Press Run to carry on in real time from here.` : 'The air keeps fluctuating: this is the best average found. Details in the Monitor.'); }
+  else if (m.type === 'never') { running = seeking = view.running = false; transport(); toast(`No equilibrium exists: ${num(Math.abs(m.W), 0)} W go in and no heat can leave. Add outdoor conditions or a fixed temperature.`); }
   else if (m.type === 'note') toast(m.text);
   else if (m.type === 'frame') { engine.send({ type: 'received' }); if (!sim.sig || !sim.mesh) return; const first = !sim.rep; sim.data = m.data; sim.rep = m.report; sim.ids = m.ids; sim.probes = m.probes; view.umax = m.report.umax; if (view.m === sim.mesh && view.m) view.setData(m.data); record(); transport(); renderMonitor(); if (first && mode === 'results') renderLeft(); }
-  else if (m.type === 'diverged') { running = false; view.running = false; transport(); toast('The simulation diverged despite smaller time steps. Lower the CFL number or the thermal acceleration.'); }
-  else if (m.type === 'error') { running = false; view.running = false; transport(); toast('Solver error: ' + m.text); }
+  else if (m.type === 'diverged') { running = seeking = view.running = false; transport(); toast('The simulation diverged despite smaller time steps. Lower the CFL number or the thermal acceleration.'); }
+  else if (m.type === 'error') { running = seeking = view.running = false; transport(); toast('Solver error: ' + m.text); }
 }
 function record() {
-  const r = sim.rep, H = hist, last = H.x[H.x.length - 1]; if (last !== undefined && r.tTh <= last) { if (r.tTh < last) resetHist(); else return; }
+  if (sim.rep.eq && !sim.rep.eq.done) return; const r = sim.rep, H = hist, last = H.x[H.x.length - 1]; if (last !== undefined && r.tTh <= last) { if (r.tTh < last) resetHist(); else return; }
   H.x.push(r.tTh); H.air.push(Number.isFinite(r.Tair) ? r.Tair : r.Tsol); let i = 0, o = 0; r.pow.forEach(w => w > 0 ? i += w : o -= w); H.in.push(i); H.out.push(o); H.st.push(r.stored);
   for (const p of sim.probes) { const a = H.p[p.id] || (H.p[p.id] = Array(H.x.length - 1).fill(NaN)); a.push(p.T); } for (const k in H.p) if (H.p[k].length < H.x.length) H.p[k].push(NaN);
   if (H.x.length > 1600) { const d = a => a.filter((_, q) => q % 2); for (const k of ['x', 'air', 'in', 'out', 'st']) H[k] = d(H[k]); for (const k in H.p) H.p[k] = d(H.p[k]); }
@@ -170,32 +173,43 @@ function syncMesh(force) { const same = sim.sig === sig, want = sim.mesh && (mod
 function start(fresh) {
   if (C.empty) { toast('Draw a room first.'); return; }
   if (sim.sig !== sig || fresh) { const keep = !fresh && !!sim.rep; if (!keep) resetHist(); sim.sig = sig; sim.C = C; engine.send({ type: 'load', scene: C, probes: probes(C.origin), run: true, keep }); } else engine.send({ type: 'run', on: true });
-  running = true; view.running = true; if (mode !== 'results') setMode('results'); transport();
+  seeking = false; if (sim.rep && sim.rep.eq && !sim.rep.eq.done) { resetHist(); sim.rep.eq = null; } running = true; view.running = true; if (mode !== 'results') setMode('results'); if (innerWidth < 1100) openPanel('left', false); transport();
 }
-function stop() { if (running) engine.send({ type: 'run', on: false }); running = false; if (view) view.running = false; transport(); }
+// Final state, without following the warm-up. Starts from the current temperatures when there are some.
+function seek() {
+  if (C.empty) { toast('Draw a room first.'); return; } const keep = !!sim.rep && !!sim.sig, coarse = compile({ ...scene, mesh: { ...scene.mesh, level: 'draft' } }, maps);
+  sim.sig = sig; sim.C = C; resetHist(); engine.send({ type: 'equilibrium', scene: C, coarse, probes: probes(C.origin), keep }); seeking = running = view.running = true; if (mode !== 'results') setMode('results'); if (innerWidth < 1100) openPanel('left', false); transport();
+}
+function stop() { seeking = false; if (running) engine.send({ type: 'run', on: false }); running = false; if (view) view.running = false; transport(); }
 function resetSim() { const r = running; stop(); sim.rep = null; sim.sig = null; if (r) start(true); else if (!C.empty) { resetHist(); sim.sig = sig; sim.C = C; engine.send({ type: 'load', scene: C, probes: probes(C.origin), run: false }); } renderMonitor(true); transport(); }
 
 // ------------------------------------------------------------------ transport and status
 function transport() {
-  if (!scene) return; const r = sim.rep, p = $('#play'), stale = r && sim.sig && sim.sig !== sig, lab = stale ? 'Update' : running ? 'Pause' : r && r.step ? 'Resume' : 'Run';
+  if (!scene) return; const r = sim.rep, p = $('#play'), stale = r && sim.sig && sim.sig !== sig, lab = stale ? 'Update' : seeking ? 'Run' : running ? 'Pause' : r && r.step && !(r.eq && r.eq.done) ? 'Resume' : 'Run';
   if (p.dataset.l !== lab) { p.dataset.l = lab; const on = lab === 'Pause'; p.className = on ? 'go on' : 'go'; p.title = stale ? 'Remesh and continue from the current temperatures' : ''; p.replaceChildren(svg(on ? IC.pause : IC.play), lab); }
+  const q = $('#seek'), ql = seeking ? 'Stop' : 'Find equilibrium', E = r && r.eq; if (q.dataset.l !== ql) { q.dataset.l = ql; q.className = seeking ? 'go2 on' : 'go2'; q.setAttribute('aria-label', ql); q.replaceChildren(svg(seeking ? IC.stop : IC.eq), h('span', {}, ql)); }
   $('#undo').disabled = !undo.length; $('#redo').disabled = !redo.length;
-  $('#b-t').textContent = r ? duration(r.tTh) : '0 s'; $('#b-a').textContent = r && Number.isFinite(r.Tair) ? fT(r.Tair) : '–'; $('#b-d').textContent = r && r.step && Number.isFinite(r.Tair) ? (r.dTdt >= 0 ? '+' : '−') + show('dtemp', Math.abs(r.dTdt)) + '/h' : '–'; $('#b-r').textContent = running && r ? '×' + num(r.rate, r.rate < 10 ? 1 : 0) + ' real time' : '–';
+  $('#l-t').textContent = E || seeking ? 'Equilibrium' : 'Simulated time'; $('#b-t').textContent = seeking ? (E ? `Step ${E.index} of ${E.total}` : 'Starting') : E ? (E.settled ? 'Found' : E.done ? 'Approximate' : 'Stopped') : r ? duration(r.tTh) : '0 s'; $('#l-d').textContent = E ? 'Heat balance gap' : 'Trend'; $('#b-a').textContent = r && Number.isFinite(r.Tair) ? fT(r.Tair) : '–'; $('#b-d').textContent = E ? (E.gap === null ? '–' : num(100 * E.gap, 1) + ' %') : r && r.step && Number.isFinite(r.Tair) ? (r.dTdt >= 0 ? '+' : '−') + show('dtemp', Math.abs(r.dTdt)) + '/h' : '–'; $('#b-r').textContent = running && r && !E && !seeking ? '×' + num(r.rate, r.rate < 10 ? 1 : 0) + ' real time' : '–';
   const c = checks(), w = c.some(q => q.s === 'error') ? 'error' : c.some(q => q.s === 'warn') ? 'warn' : c.length ? 'ok' : '', s = $('#status'); if (s.dataset.k !== w) { s.dataset.k = w; s.replaceChildren(stIcon(w), h('span', {}, { ok: 'Reliable', warn: 'To watch', error: 'Problem', '': 'Checks' }[w])); }
   if (r && view.data) { const [a, b] = view.range, v = view.opt.field === 'T' ? r.Tair : NaN, m = $('#smark'); m.hidden = !(v >= a && v <= b); if (!m.hidden) m.style.bottom = (v - a) / (b - a) * 100 + '%'; }
 }
 const stIcon = s => h('i', { className: 'st ' + s, style: 'font-style:normal', 'aria-label': { ok: 'OK', warn: 'Warning', error: 'Error', info: 'Information', '': 'Waiting' }[s] }, { ok: '✓', warn: '!', error: '×', info: 'i', '': '–' }[s]);
 const sci = v => v < 1e-12 ? '0' : v.toExponential(1).replace(/e-(\d+)/, (_, d) => '·10⁻' + [...d].map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[c]).join('')).replace('e+0', '');
 function checks() {
-  const r = sim.rep; if (!r || !r.step) return []; const g = Math.max(1, r.gross / 2), lv = (v, a, b) => !(v <= b) ? 'error' : v <= a ? 'ok' : 'warn', L = [], LIM = { cfl: 'air speed', visc: 'turbulent diffusion', buoy: 'buoyancy', acc: 'acceleration of warm air', max: 'the maximum step', ramp: 'the progressive ramp-up' };
+  const r = sim.rep; if (!r || !r.step || !Number.isFinite(r.resT)) return []; const g = Math.max(1, r.gross / 2), lv = (v, a, b) => !(v <= b) ? 'error' : v <= a ? 'ok' : 'warn', L = [], LIM = { cfl: 'air speed', visc: 'turbulent diffusion', buoy: 'buoyancy', acc: 'acceleration of warm air', max: 'the maximum step', ramp: 'the progressive ramp-up' };
   if (r.dead) L.push({ s: 'error', n: 'Divergence', v: '', d: 'The simulation stopped.' });
   if (Number.isFinite(r.Tair)) { L.push({ s: lv(r.cfl, 1, 1.5), n: 'CFL (advection)', v: num(r.cfl, 2) + ' / 1', d: `Target ${num(r.cflTarget, 2)}. Time step ${num(r.dt * 1000, 1)} ms, limited by ${LIM[r.lim] || '–'}.` }, { s: lv(r.visc, 0.5, 0.6), n: 'Diffusive stability (Fourier)', v: num(r.visc, 2) + ' / 0.5', d: 'Laminar and turbulent viscosity. Heat transfer is implicit, so it has no limit.' }, { s: lv(r.div, 2e-3, 2e-2), n: 'Mass conservation', v: sci(r.div), d: `Largest divergence per step, after ${r.itP} pressure iterations.` }); }
   L.push({ s: lv(r.perr / g, 0.01, 0.05), n: 'Power conservation', v: num(100 * r.perr / g, 3) + ' %', d: `Gap between stored and exchanged power: ${num(r.perr, 2)} W.` }, { s: lv(r.Ecum / Math.max(1, r.Egross), 0.005, 0.03), n: 'Cumulated energy drift', v: num(100 * r.Ecum / Math.max(1, r.Egross), 3) + ' %', d: 'Since the start, relative to all the energy exchanged.' });
   L.push(r.bounded ? { s: lv(r.over, 0.05, 0.5), n: 'Physical temperatures', v: show('dtemp', r.over), d: 'Excess over the set and initial temperatures (must stay at zero).' } : { s: 'info', n: 'Physical temperatures', v: 'no bound', d: 'A source in watts is active: there is no theoretical maximum.' }, { s: r.resT <= 1 || r.resT / g < 0.005 ? 'ok' : 'warn', n: 'Heat equation solve', v: num(r.resT, 3) + ' W', d: `Residual of the implicit system after ${r.itT} iterations.` });
   for (const f of r.fans) L.push({ s: f.sat ? 'warn' : 'ok', n: nameOf(f.id) || 'Fan', v: show('speed', f.mean), d: f.sat ? `Target ${show('speed', f.target)} not reached at its maximum pressure. The air path may be blocked.` : `Target ${show('speed', f.target)}, pressure rise ${num(Math.max(0, f.dp), 1)} Pa.` });
-  if (r.rejects) L.push({ s: 'info', n: 'Repeated time steps', v: String(r.rejects), d: 'Rejected, then computed again with a smaller step.' }); if (r.accel > 200 && Number.isFinite(r.Tair)) L.push({ s: 'info', n: 'Thermal acceleration', v: '×' + r.accel, d: 'Reliable for the final state; the warm-up time is approximate.' }); return L;
+  if (r.rejects) L.push({ s: 'info', n: 'Repeated time steps', v: String(r.rejects), d: 'Rejected, then computed again with a smaller step.' }); if (r.accel > 200 && !r.eq && Number.isFinite(r.Tair)) L.push({ s: 'info', n: 'Thermal acceleration', v: '×' + r.accel, d: 'Reliable for the final state; the warm-up time is approximate.' }); return L;
 }
+const EQ = { rough: 'light mesh', approach: 'chosen mesh', settle: 'averaging' };
 function regime(r) {
+  const E = r.eq; if (E) {
+    const pc = num(100 * (E.gap || 0), 1) + ' %'; if (!E.done) return [seeking ? `Searching for the equilibrium: ${EQ[E.stage]} (${E.index} of ${E.total})` : 'Search stopped', E.gap === null ? 'Warm-up of the air flow.' : `Gains ${num(E.in, 0)} W, losses ${num(E.out, 0)} W: ${pc} apart, goal ${num(100 * E.goal, 0)} %.`];
+    let i = 0; r.pow.forEach(w => { if (w > 0) i += w; }); return [E.settled ? 'Equilibrium found' : 'Approximate equilibrium', `${num(i, 0)} W go in and come out${Number.isFinite(r.Tair) ? `, mean air ${fT(r.Tair)}${E.spread !== null ? `, steady within ±${show('dtemp', Math.max(0.1, E.spread))}` : ''}` : ''}. ${E.settled ? 'These are the values after a very long time.' : `The air keeps fluctuating: gains and losses stay ${pc} apart.`}`];
+  }
   let i = 0, o = 0; r.pow.forEach(w => w > 0 ? i += w : o -= w); const g = Math.max(i, o), f = Math.abs(r.stored) / Math.max(1e-9, g), d = r.dTdt, up = r.stored > 0; if (!r.step) return ['Ready to run', '']; if (g < 0.5) return ['Equilibrium reached', 'No more heat is exchanged with the sources or outdoors.']; if (f < 0.01) return ['Steady state reached', `Gains balance losses (${num(g, 0)} W exchanged).`];
   return [up ? 'Heat is building up' : 'Heat is leaving', `${num(Math.abs(r.stored), 0)} W ${up ? `stored in the air and solids, out of ${num(i, 0)} W received` : `released, out of ${num(o, 0)} W lost`}. ${Number.isFinite(r.Tair) ? `Air: ${d >= 0 ? '+' : '−'}${show('dtemp', Math.abs(d))} per hour. ` : ''}Not at equilibrium yet.`];
 }
@@ -295,7 +309,7 @@ function renderIssues() {
 function meshInfo() {
   const m = preview.mesh; if (m.tooBig) return [h('div', { className: 'issue' }, stIcon('error'), h('span', {}, preview.issues[0].text))]; let mn = Infinity, mx = 0, gr = 1, air = 0; m.owner.forEach(o => { if (o !== -2) air++; });
   m.f.forEach(f => { for (let i = 0; i + 1 < f.length; i++) { const a = f[i + 1] - f[i]; mn = Math.min(mn, a); mx = Math.max(mx, a); if (i) gr = Math.max(gr, a / (f[i] - f[i - 1]), (f[i] - f[i - 1]) / a); } });
-  return [h('table', {}, [['Computed cells', air.toLocaleString('en-US')], ['Grid', m.n.join(' × ')], ['Smallest / largest', `${fine(+mn.toFixed(4))} / ${fine(+mx.toFixed(4))}`], ['Largest ratio between neighbours', num(gr, 2)]].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {}, b)))), air > 120000 ? hint1('Above 120,000 cells the simulation runs well below real-time smoothness.') : null].filter(Boolean);
+  return [h('table', {}, [['Cells in the grid', `${m.n.join(' × ')} = ${m.N.toLocaleString('en-US')}`], ['Of which computed', air.toLocaleString('en-US')], ['Smallest / largest', `${fine(+mn.toFixed(4))} / ${fine(+mx.toFixed(4))}`], ['Largest ratio between neighbours', num(gr, 2)]].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {}, b)))), air > 120000 ? hint1('Above 120,000 cells the simulation runs well below real-time smoothness.') : null].filter(Boolean);
 }
 
 // ------------------------------------------------------------------ properties (right panel, Model module)
@@ -384,15 +398,25 @@ function propsObject(o) {
 }
 
 // ------------------------------------------------------------------ simulation and results panels
+// Mesh levels with the number of cells and cell size they give on this model. Time is relative to Medium:
+// more cells per step, and smaller cells need shorter steps.
+let lvKey = '', lvRows = null;
+function meshLevels() {
+  const k = geoSig({ ...C, mesh: { ...C.mesh, level: 0, size: 0, growth: 0, cells: 0, solidCells: 0 }, objects: C.objects.filter(o => o.src !== 'stairs' || o.kind === 'opening') });
+  if (k !== lvKey) { lvKey = k; lvRows = Object.entries(MESH_LEVELS).map(([id, L]) => { const q = compile({ ...scene, mesh: { ...scene.mesh, level: id } }, maps).mesh; return { id, name: L.name, n: q.cells, s: q.size }; }); }
+  const cN = MESH_LEVELS[scene.mesh.level] ? 0 : countCells(C), R = lvRows, M = R[2], m = scene.mesh, on = MESH_LEVELS[m.level] ? m.level : 'custom', row = (id, name, a, b, c) => h('button', { role: 'radio', 'aria-checked': String(on === id), onclick: () => { if (on !== id) commit(() => { if (id === 'custom') Object.assign(m, { size: C.mesh.size, growth: C.mesh.growth, solidCells: C.mesh.solidCells }); m.level = id; }); } }, h('b', {}, name), h('span', {}, a), h('span', {}, b), h('span', {}, c));
+  return h('div', { className: 'mlev', role: 'radiogroup', 'aria-label': 'Mesh level' }, h('div', { className: 'mh' }, ['Level', 'Cells', 'Cell size', 'Time'].map(t => h('span', {}, t))), R.map(r => { const t = r.n / M.n * M.s / r.s; return row(r.id, r.name, num(r.n / 1000, 0) + 'k', fine(r.s), '×' + num(t, t < 0.95 ? 1 : t < 9.5 ? 1 : 0)); }), row('custom', 'Custom', cN ? num(cN / 1000, 0) + 'k' : '–', on === 'custom' ? fine(m.size) : '–', cN ? '×' + num(cN / M.n * M.s / m.size, 1) : ''), hint1('Cell sizes are worked out for this model. Time is the computing time compared with Medium. Walls, doors and furniture always get finer cells around them.'));
+}
 function panelSim() {
   const s = scene.solver, m = scene.mesh, v = scene.env, S = (o, k) => x => { o[k] = x; }, D = scene.domain;
   const bc = k => { const b = D.bounds[k], t = b.type, r = [field(SIDES[k], pickv(t, { adiabatic: 'Adiabatic', conv: 'Convection', temp: 'Temperature', flux: 'Heat flux', open: 'Open', inlet: 'Incoming air', slip: 'Symmetry' }, S(b, 'type')))]; if (t === 'conv') { r.push(field('Coefficient h (W/m²·K)', pickv(b.hMode, names(H_PRESETS), S(b, 'hMode')), true)); if (b.hMode === 'custom') r.push(field('Value of h', nin(b.h, 'W/m²K', S(b, 'h'), { min: 0 }))); } if (['conv', 'temp', 'open', 'inlet'].includes(t)) r.push(field(t === 'temp' ? 'Temperature' : 'Outside temperature', nin(b.T, '°C', S(b, 'T')))); if (t === 'inlet') r.push(field('Incoming speed', nin(b.v, 'm/s', S(b, 'v'), { min: 0, max: 30 }))); if (t === 'flux') r.push(field('Incoming flux', nin(b.q, 'W/m²', S(b, 'q')))); return h('div', { className: 'bc' }, r); };
   return [head('Simulation', 'left'),
+    sect('Calculation', h('div', { className: 'row' }, btn('Run in real time', () => start())), hint1('Follows the warm-up minute by minute: how long it takes, how the air moves.'), h('div', { className: 'row' }, btn('Find equilibrium', () => seek())), hint1('Goes straight to the state reached after a very long time: final temperatures and heating need. It does not tell how long the warm-up takes.')),
+    sect('Mesh', meshLevels(), ...(MESH_LEVELS[m.level] ? [] : [field('Cell size', nin(m.size, 'm', S(m, 'size'), { min: 0.01, max: 2 })), field('Cells across walls', nin(m.solidCells, '', x => { m.solidCells = Math.round(x); }, { min: 1, max: 12 })), field('Largest growth', nin(m.growth, '', S(m, 'growth'), { min: 1.05, max: 4 }))]), field('Merge gaps under', nin(m.tol, 'm', x => { m.tol = x; }, { min: 1e-4, max: 0.2 })), h('div', { id: 'meshinfo' }), tick('Show the mesh on the slices', view.opt.mesh, x => { view.opt.mesh = x; view.setMode(mode); }), btn('Add a refinement zone', () => { setMode('model'); addItem(LIBRARY[5][1][1]); })),
     sect('Environment', house() ? [field('Outdoor temperature', nin(v.T, '°C', S(v, 'T'))), field('Outdoor coefficient h (W/m²·K)', pickv(v.hMode, names(H_PRESETS), S(v, 'hMode')), true), v.hMode === 'custom' ? field('Value of h', nin(v.h, 'W/m²K', S(v, 'h'), { min: 0 })) : null, field('Under the slab', pickv(v.ground, { temp: 'Ground', air: 'Outdoor air', adiabatic: 'Adiabatic' }, S(v, 'ground'))), v.ground === 'temp' ? field('Ground temperature', nin(v.groundT, '°C', S(v, 'groundT'))) : null, h4('Wind and air leaks'), field('Wind speed', nin(v.wind || 0, 'm/s', S(v, 'wind'), { min: 0, max: 40 })), v.wind > 0 ? field('Wind from', pickv(String(v.windFrom || 0), { 0: 'North (top of plan)', 45: 'North-east', 90: 'East', 135: 'South-east', 180: 'South', 225: 'South-west', 270: 'West', 315: 'North-west' }, x => { v.windFrom = +x; })) : null, field('Cracks in walls and roof', pickv(String(v.crack || 0), CRACKS[v.crack || 0] ? CRACKS : { ...CRACKS, [v.crack]: `${v.crack} cm²/m²` }, x => { v.crack = +x; }), true), hint1('Leaks around a door or window are set on that door or window. House settings can fill in everything at once.')] : [hint1('What happens on the other side of the box.'), Object.keys(SIDES).map(bc)],
       h4('Simulated volume'), seg(D.mode, { house: 'House from plan', box: 'Free box' }, k => commit(() => { D.mode = k; view.refit = true; })), D.mode === 'box' ? field('Size of the box', trio(D.size, ['X m', 'Y m', 'Z m'], (i, x) => { D.size[i] = x; }, { min: 0.05, max: 60 }), true) : null),
     sect('Solver', field('Thermal acceleration', pickv(String(s.accel), { 1: '×1 (exact time)', 2: '×2', 5: '×5', 10: '×10', 20: '×20', 50: '×50', 100: '×100', 200: '×200', 500: '×500', 2000: '×2,000', 5000: '×5,000' }, x => { s.accel = +x; })), hint1('A room takes hours to warm up. Heat advances faster than air here, without changing the final state. ×10 to ×50 follows the real evolution well; higher values are mostly for finding the equilibrium.'),
       field('Initial temperature', nin(scene.T0, '°C', x => { scene.T0 = x; })), tick('Walls already at equilibrium at the start', s.steadyWalls, x => commit(() => { s.steadyWalls = x; })), tick('Gravity (warm air rises)', s.gravity, x => commit(() => { s.gravity = x; })), hint1('Initial conditions apply at the next restart from zero. Everything else acts while it runs.')),
-    sect('Mesh', field('Cell size', nin(m.size, 'm', S(m, 'size'), { min: 0.01, max: 2 })), field('Cells across walls', nin(m.solidCells, '', x => { m.solidCells = Math.round(x); }, { min: 1, max: 12 })), field('Largest growth', nin(m.growth, '', S(m, 'growth'), { min: 1.05, max: 2 })), field('Merge gaps under', nin(m.tol, 'm', x => { m.tol = x; }, { min: 1e-4, max: 0.2 })), h('div', { id: 'meshinfo' }), tick('Show the mesh on the slices', view.opt.mesh, x => { view.opt.mesh = x; view.setMode(mode); }), btn('Add a refinement zone', () => { setMode('model'); addItem(LIBRARY[5][1][1]); })),
     sect('Advanced settings', field('Target CFL', nin(s.cfl, '', S(s, 'cfl'), { min: 0.05, max: 0.9 })), field('Maximum time step', nin(s.dtMax, 's', S(s, 'dtMax'), { min: 0.001, max: 5 })), field('Advection scheme', pickv(s.scheme, { tvd: 'TVD, 2nd order', upwind: 'Upwind, 1st order' }, S(s, 'scheme'))), field('Heat capacity of solids', pickv(String(s.solidInertia), { 1: 'Real', 10: 'Divided by 10', 100: 'Divided by 100' }, x => { s.solidInertia = +x; })), tick('Turbulence (Smagorinsky)', s.turbulence, x => commit(() => { s.turbulence = x; })), hint1('The time step adjusts itself. A step that breaks the criteria is rejected and computed again.'))];
 }
 function panelResults() {
@@ -415,11 +439,23 @@ function panelResults() {
 
 // ------------------------------------------------------------------ monitor (right panel)
 let cT, cP, lastR = 0;
-function buildMonitor() { const a = h('div'), b = h('div'); $('#monitor').replaceChildren(h('div', { className: 'regime', id: 'regime' }), sect('Checks', h('div', { id: 'checks' })), sect('Curves', a, b), sect('Power balance', h('div', { id: 'balance' })), sect('Between levels', h('div', { id: 'wells' }, hint1('Run the simulation to read the exchanges through the stairs.'))), sect('Air leaks', h('div', { id: 'leaks' }, hint1('Run the simulation to read the flows.')))); cT = new Chart(a, 'Temperatures', '°C'); cP = new Chart(b, 'Powers', 'W'); }
+function buildMonitor() { const a = h('div'), b = h('div'); $('#monitor').replaceChildren(h('div', { className: 'regime', id: 'regime' }), sect('Rooms', h('div', { id: 'roomT' })), sect('Checks', h('div', { id: 'checks' })), sect('Curves', a, b), sect('Power balance', h('div', { id: 'balance' })), sect('Between levels', h('div', { id: 'wells' }, hint1('Run the simulation to read the exchanges through the stairs.'))), sect('Air leaks', h('div', { id: 'leaks' }, hint1('Run the simulation to read the flows.')))); cT = new Chart(a, 'Temperatures', '°C'); cP = new Chart(b, 'Powers', 'W'); }
+// Mean air temperature of each room, from the displayed field
+let rcMesh = null, rcCell = null, rcList = null;
+function renderRooms() {
+  const box = $('#roomT'); if (!box || !open.Rooms) return; const m = sim.mesh, d = sim.data; if (!house() || !m || !d || !sim.C) { box.replaceChildren(hint1(house() ? 'Run the simulation to read the mean temperature of each room.' : 'Rooms come from the floor plan.')); return; }
+  if (rcMesh !== m || rcList.sig !== sig) {
+    rcMesh = m; rcList = []; rcList.sig = sig; rcCell = []; const O = m.origin, [nx, ny, nz] = m.n, c = m.f.map(f => Array.from({ length: f.length - 1 }, (_, i) => (f[i] + f[i + 1]) / 2));
+    for (const l of scene.levels) for (const r of maps[l.id].rooms) { const e = l.plan.rooms.find(q => q.id === r.id); if (!e) continue; const p = [], w = [], kz = c[2].map((z, k) => [z + O[2], k]).filter(([z]) => z > l.z && z < l.z + l.plan.height).map(q => q[1]); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (inPoly(r.axis, c[0][i] + O[0], c[1][j] + O[1])) for (const k of kz) { const q = i + nx * (j + ny * k); if (m.owner[q] === -1) { p.push(q); w.push((m.f[0][i + 1] - m.f[0][i]) * (m.f[1][j + 1] - m.f[1][j]) * (m.f[2][k + 1] - m.f[2][k])); } } rcList.push({ name: e.name, lv: l.name }); rcCell.push([p, w]); }
+  }
+  const T = rcCell.map(([p, w]) => { let s = 0, v = 0; for (let i = 0; i < p.length; i++) { s += d[5 * p[i]] * w[i]; v += w[i]; } return v ? s / v : NaN; });
+  box.replaceChildren(rcList.length ? h('table', {}, rcList.map((r, i) => h('tr', {}, h('td', {}, multi() ? `${r.name} (${r.lv})` : r.name), h('td', {}, Number.isFinite(T[i]) ? fT(T[i]) : '–')))) : hint1('No closed room in this plan.'));
+}
 function renderMonitor(force) {
   document.querySelectorAll('[data-probe]').forEach(e => { const p = (sim.probes || []).find(x => x.id === e.dataset.probe); e.textContent = p ? fT(p.T) : '–'; });
   if (rtab !== 'monitor' || !$('#right').classList.contains('open')) return; const now = performance.now(); if (!force && now - lastR < 250) return; lastR = now; const r = sim.rep, g = r ? regime(r) : ['Ready to run', 'Start the simulation to follow the checks live.']; $('#regime').replaceChildren(h('b', {}, g[0]), g[1]);
   const K = checks(); $('#checks').replaceChildren(...(K.length ? K.map(c => h('div', { className: 'chk' }, stIcon(c.s), h('b', {}, c.n), h('span', { className: 'v' }, c.v), h('small', {}, c.d))) : [hint1('CFL, mass, power and energy are checked at every step.')]));
+  renderRooms();
   if (open.Curves) { const cv = a => U.temp === 'C' ? a : a.map(Q.temp.to); cT.setUnit(Q.temp.unit()); const R7 = scene.objects.filter(o => o.kind === 'probe' && hist.p[o.id]).slice(0, 7); cT.set(hist.x, [{ name: r && !Number.isFinite(r.Tair) ? 'Mean of solids' : 'Mean air', values: cv(hist.air), i: 0 }, ...R7.map((o, i) => ({ name: o.name, values: cv(hist.p[o.id]), i: i + 1 }))]); cP.set(hist.x, [{ name: 'Gains', values: hist.in, i: 1 }, { name: 'Losses', values: hist.out, i: 0 }, { name: 'Stored', values: hist.st, i: 6 }]); }
   if (r && r.pow.length && sim.C) {
     const n = sim.ids.length, nm = new Map(sim.C.objects.map(o => [o.id, o])), add = (M, k, w) => M.set(k, (M.get(k) || 0) + w), src = new Map(), los = new Map(), w1 = w => (w > 0 ? '+' : '−') + num(Math.abs(w), 1) + ' W', label = id => { const o = nm.get(id); if (!o) return '?'; const l = multi() && !['slab', 'roof'].includes(o.src) && scene.levels.find(q => q.id === o.lv); return l ? `${o.name} (${l.name})` : o.name; };
@@ -512,7 +548,7 @@ let first = null; try { first = JSON.parse(localStorage.getItem(KEY)); first = f
 scene = hydrate(first || PRESETS.house.make());
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => { const again = mode === b.dataset.mode; setMode(b.dataset.mode); if (innerWidth < 1100 && again) openPanel('left'); }));
 $('#openL').onclick = () => openPanel('left'); $('#openR').onclick = () => openPanel('right'); $('#status').onclick = () => { rtab = 'monitor'; renderRhead(); openPanel('right', true); };
-$('#play').onclick = () => running && sim.sig === sig ? stop() : start(); $('#reset').onclick = resetSim; $('#undo').onclick = () => travel(undo, redo); $('#redo').onclick = () => travel(redo, undo);
+$('#play').onclick = () => running && !seeking && sim.sig === sig ? stop() : start(); $('#seek').onclick = () => seeking ? stop() : seek(); $('#reset').onclick = resetSim; $('#undo').onclick = () => travel(undo, redo); $('#redo').onclick = () => travel(redo, undo);
 if (innerWidth >= 1100) { $('#left').classList.add('open'); $('#right').classList.add('open'); }
 openLevels(); refresh(); if (!house()) sub = '3d'; changed(); setMode('model'); new ResizeObserver(() => plan.resize()).observe($('#stage')); plan.resize(); plan.fit();
 addEventListener('keydown', e => {

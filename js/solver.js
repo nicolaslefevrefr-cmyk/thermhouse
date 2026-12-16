@@ -591,7 +591,8 @@ export class Solver {
       const x = [this.xc[0][i] + this.mesh.origin[0] - o.mesh.origin[0], this.xc[1][j] + this.mesh.origin[1] - o.mesh.origin[1], this.xc[2][k] + this.mesh.origin[2] - o.mesh.origin[2]];
       if ([0, 1, 2].some(d => x[d] < 0 || x[d] > o.xf[d][o.n[d]])) return;
       const q = same ? p : o.cellAt(x); if (o.ty[q] !== VOID) this.T[p] = o.T[q];
-      if (same) for (let d = 0; d < 3; d++) if (this.fl[d][p] === 1 && o.fl[d][p] === 1) this.u[d][p] = o.u[d][p];
+      if (same) { for (let d = 0; d < 3; d++) if (this.fl[d][p] === 1 && o.fl[d][p] === 1) this.u[d][p] = o.u[d][p]; }
+      else for (let d = 0; d < 3; d++) if (this.fl[d][p] === 1) { const y = x.slice(); y[d] -= this.h[d][[i, j, k][d] + GH] / 2; const r = o.cellAt(y); if (o.ty[r] === FLUID) this.u[d][p] = o.uc[d][r]; } // made divergence-free by the next projection
     });
     this.t = o.t; this.tTh = o.tTh; this.step = o.step; this.fanMem = o.fanMem; this.setConditions(this.scene, false); this.resetEnergy();
   }

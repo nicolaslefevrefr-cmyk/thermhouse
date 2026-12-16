@@ -2,7 +2,7 @@
 import { geo, analyse, syncRooms, bbox } from './plan.js';
 import { hydrate, levelOf, above, slabOf, polyDiff } from './levels.js';
 import { leakArea } from './library.js';
-import { aabb } from './mesher.js';
+import { aabb, fitLevel, MESH_LEVELS } from './mesher.js';
 
 const deg = a => Math.round(a * 180 / Math.PI * 1e4) / 1e4, round = v => Math.round(v * 1e6) / 1e6;
 // Disabled / hidden state inherited from the parent groups
@@ -31,7 +31,7 @@ export function stairBoxes(o) {
 // maps: room analysis of each level, by level id (computed when missing)
 export function compile(scene, maps) {
   hydrate(scene); if (!maps) { maps = {}; for (const l of scene.levels) maps[l.id] = syncRooms(l.plan, analyse(l.plan)); }
-  const house = scene.domain.mode === 'house', out = [], off = o => inherited(scene, o, 'disabled'), multi = scene.levels.length > 1, e = scene.env;
+  const lev = MESH_LEVELS[scene.mesh.level], house = scene.domain.mode === 'house', out = [], off = o => inherited(scene, o, 'disabled'), multi = scene.levels.length > 1, e = scene.env;
   const wall = { kind: 'solid', shape: 'box', thermal: 'free', T: 20, P: 0 };
   // Contour of each level. Without a closed contour, the bounding rectangle of the walls is used.
   const L = scene.levels.map(l => {
@@ -59,7 +59,7 @@ export function compile(scene, maps) {
     if (o.kind === 'stairs') {
       const n = above(scene, l), t = slabOf(n); // the floor above is pierced over the whole flight
       if (o.link && n && t) out.push({ id: `${o.id}#hole`, parent: o.id, src: 'stairs', lv: l.id, name: o.name, kind: 'opening', shape: 'box', pos: [o.pos[0], o.pos[1], n.z - t / 2], size: [o.size[0], o.size[1], t], rotZ: o.rotZ || 0, disabled });
-      stairBoxes(o).forEach((b, i) => out.push({ ...wall, ...b, id: `${o.id}#${i}`, parent: o.id, src: 'stairs', lv: l.id, name: o.name, rotZ: o.rotZ || 0, material: o.material, k: o.k, rho: o.rho, cp: o.cp, hMode: o.hMode || 'auto', hVal: o.hVal, T0: o.T0 ?? null, faces: o.faces || {}, disabled }));
+      stairBoxes(lev && lev.simple && o.link && o.detail === 'full' ? { ...o, detail: 'simple' } : o).forEach((b, i) => out.push({ ...wall, ...b, id: `${o.id}#${i}`, parent: o.id, src: 'stairs', lv: l.id, name: o.name, rotZ: o.rotZ || 0, material: o.material, k: o.k, rho: o.rho, cp: o.cp, hMode: o.hMode || 'auto', hVal: o.hVal, T0: o.T0 ?? null, faces: o.faces || {}, disabled }));
     } else out.push({ ...o, ...(o.kind === 'fan' ? { az: (+o.az || 0) + (o.rotZ || 0) } : {}), disabled }); // fan direction is stored relative to the object
   }
   const D = [0, 0, 0], O = [0, 0, 0], B = L.filter(q => q.box), empty = house && !B.length; let footprints = null;
@@ -72,8 +72,9 @@ export function compile(scene, maps) {
   const side = { type: 'open', T: e.T, hMode: e.hMode, h: e.h, wind: +e.wind > 0 ? { v: +e.wind, from: +e.windFrom || 0 } : null }, ground = e.ground === 'adiabatic' ? { type: 'adiabatic' } : e.ground === 'air' ? side : { type: 'temp', T: e.groundT };
   const bounds = house ? { xmin: side, xmax: side, ymin: side, ymax: side, zmax: side, zmin: ground } : scene.domain.bounds;
   const move = p => p.map((v, i) => round(v - O[i])), movePoly = p => p.map(q => [round(q[0] - O[0]), round(q[1] - O[1])]);
-  return { name: scene.name, units: scene.units, T0: scene.T0, domain: D.map(round), origin: O.map(round), empty, footprints: footprints && footprints.map(q => ({ z0: round(q.z0 - O[2]), z1: round(q.z1 - O[2]), polys: q.polys.map(movePoly) })), outdoor: side, ground: house ? { ...ground, z: round(-O[2]) } : null, bounds, mesh: scene.mesh, solver: scene.solver,
+  const flat = { name: scene.name, units: scene.units, T0: scene.T0, domain: D.map(round), origin: O.map(round), empty, footprints: footprints && footprints.map(q => ({ z0: round(q.z0 - O[2]), z1: round(q.z1 - O[2]), polys: q.polys.map(movePoly) })), outdoor: side, ground: house ? { ...ground, z: round(-O[2]) } : null, bounds, mesh: scene.mesh, solver: scene.solver,
     objects: out.map(o => ({ ...o, pos: move(o.pos), ...(o.polys ? { polys: o.polys.map(movePoly) } : {}), ...(o.patches ? { patches: o.patches.map(q => ({ ...q, poly: movePoly(q.poly) })) } : {}) })) };
+  if (lev) flat.mesh = fitLevel(flat, scene.mesh.level); return flat;
 }
 // Signature of everything that changes the mesh
 export const geoSig = c => JSON.stringify([c.domain, c.origin, c.footprints, c.mesh, c.objects.filter(o => o.kind !== 'probe').map(o => [o.id, o.kind, o.shape, o.pos, o.size, o.rotZ || 0, o.axis, !!o.disabled, o.polys, o.cell, o.localCell || 0])]);

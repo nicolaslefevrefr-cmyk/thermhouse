@@ -15,6 +15,10 @@ Draw a house plan, then watch heat and air move through it in 3D, in real time. 
 - **Results**: slices, 3D zones (hottest X % and coldest Y % of the air, or above / below a value), a cloud of the whole volume, air trails, arrows, coloured surfaces and probes.
 - Shortcuts: V select, W wall, R room, D door, N window, P passage, M dimension, Ctrl+Z / Ctrl+Shift+Z, Ctrl+G group, Ctrl+D duplicate, arrows to nudge, Delete, Esc.
 
+## Calculation
+- **Run** follows the warm-up in (accelerated) real time. **Find equilibrium** goes straight to the state reached after a very long time: solids have almost no heat capacity during the search, a light mesh gives the first guess, the power imbalance corrects the air temperature, and the result is an average accepted only when gains balance losses. Run then carries on from there with the real heat capacities.
+- **Mesh levels** (Draft to Very fine) aim at 25k, 50k, 100k, 200k and 400k grid cells; the cell size is worked out for each model. Up to Medium, staircases linked to a floor are simplified to a few blocks. Custom gives access to every setting.
+
 ## Physics
 - Air: incompressible Navier-Stokes with Boussinesq buoyancy, staggered grid, Smagorinsky turbulence, multigrid-preconditioned conjugate gradient for pressure.
 - Heat: finite volumes in air and solids, implicit and conservative.
@@ -24,6 +28,6 @@ Draw a house plan, then watch heat and air move through it in 3D, in real time. 
 - Not modelled: infrared and solar radiation, humidity, compressibility.
 
 ## Code
-`plan.js` wall graph and rooms, `levels.js` storeys, `compile.js` plans to 3D shapes, `plan2d.js` plan editor, `view3d.js` 3D view, `mesher.js` mesh and geometry checks, `solver.js` and `multigrid.js` solver, `engine.js` run loop (worker), `app.js` interface, `zones.js` 3D zones, `units.js` units, `presets.js` library, templates and examples, `library.js` materials and coefficients.
+`plan.js` wall graph and rooms, `levels.js` storeys, `compile.js` plans to 3D shapes, `plan2d.js` plan editor, `view3d.js` 3D view, `mesher.js` mesh and geometry checks, `solver.js` and `multigrid.js` solver, `equilibrium.js` search of the final state, `engine.js` run loop (worker), `app.js` interface, `zones.js` 3D zones, `units.js` units, `presets.js` library, templates and examples, `library.js` materials and coefficients.
 
 Validation: `node tests/validation.mjs`. The icons in `icons/` can be replaced.

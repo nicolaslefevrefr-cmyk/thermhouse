@@ -5,6 +5,8 @@ import { compile, geoSig } from '../js/compile.js';
 import { TEMPLATES, fromTemplate, sanitize } from '../js/presets.js';
 import { buildMesh, checkGeometry, applyFix } from '../js/mesher.js';
 import { Solver } from '../js/solver.js';
+import { Equilibrium } from '../js/equilibrium.js';
+import { Engine } from '../js/engine.js';
 // Projects (with a plan) are compiled first; low-level scenes are used as they are
 const mk = s => { const m = buildMesh(s); m.origin = s.origin || [0, 0, 0]; return m; };
 import { zoneMesh, quantile, zoneSurface } from '../js/zones.js';
@@ -86,4 +88,14 @@ for (const k in TEMPLATES) { const s = fromTemplate(k), c = compile(s), m = mk(c
   const p = PRESETS.ell.make(); p.solver.accel = 2000; p.solver.solidInertia = 100; let S = sim(compile(p)), r = run(S, S => S.step > 900); let i = 0, o = 0; r.pow.forEach(w => w > 0 ? i += w : o -= w); ok('L-shaped house reaches a steady balance', Math.abs(r.stored) < .02 * i && r.perr < .01 * i, `${i.toFixed(0)} W in, ${o.toFixed(0)} W out, air ${r.Tair.toFixed(1)} degC`);
   p.plan.openings.find(q => q.type === 'window').open = true; const S2 = sim(compile(p)); S2.inherit(S); const r2 = S2.report(); ok('Opening a window keeps the temperatures', Math.abs(r2.Tair - r.Tair) < .3 && r2.tTh === r.tTh, `${r.Tair.toFixed(2)} then ${r2.Tair.toFixed(2)} degC`); for (let q = 0; q < 200; q++) S2.advance(); const r3 = S2.report(); ok('Cold air comes in through the open window', r3.Tair < r.Tair - .5 && !r3.dead, `${r3.Tair.toFixed(2)} degC`); }
 for (const k of ['room', 'house', 'ell', 'duplex', 'ac', 'vent']) { const s = compile(PRESETS[k].make()), m = mk(s), g = checkGeometry(s, m), S = new Solver(s, m), r = run(S, S => S.step >= 500); ok(`Example "${k}"`, !g.issues.some(i => i.level !== 'info') && r.perr / Math.max(1, r.gross) < .01 && r.cfl <= 1, `${g.issues.filter(i => i.level !== 'info').map(i => i.text).join()} air ${r.Tair.toFixed(2)} degC, imbalance ${r.perr.toFixed(3)} W, rejected steps ${r.rejects}`); }
+{ // Equilibrium search and mesh levels
+  const seek = (p, extra = {}) => { const s = p.domain.mode ? compile(p) : p, E = new Equilibrium({ scene: s, mesh: mk(s) }, null, null, extra); while (!E.done) if (!E.advance()) throw new Error('diverged'); return E; };
+  const w = seek(PRESETS.wall.make()), q = 20 / (1 / 7.7 + .2 / 1.75 + .04 / .038 + .11 / .77 + 1 / 25), f = Math.max(...w.result.pow); ok('Equilibrium, multilayer wall', w.settled && Math.abs(f / q - 1) < 1e-3, `${f.toFixed(3)} W/m2, exact ${q.toFixed(3)}`);
+  const c = seek(PRESETS.closed.make()); ok('Equilibrium, closed room with a 60 degC source', c.settled && Math.abs(c.S.report().Tair - 60) < .4, `${c.S.report().Tair.toFixed(2)} degC`);
+  const P = PRESETS.room.make(); Object.assign(P.mesh, { level: 'custom', size: .25, growth: 1.8 }); const E = seek(P), T = E.S.report().Tair, S = E.S, n = S.step; let m = 0, k = 0; while (S.step < n + 2500) { S.advance(); if (S.step > n + 1500) { m += S.Tm; k++; } } m /= k;
+  const s = compile(P), R = new Solver({ ...s, solver: { ...s.solver, accel: 50, solidInertia: 100 } }, mk(s)); let a = 0, b = 0; while (R.tTh < 24 * 3600) { R.advance(); if (R.tTh > 22 * 3600) { a += R.Tm; b++; } } a /= b;
+  ok('Equilibrium = real-time run over 24 h', E.settled && Math.abs(T - a) < .3, `${T.toFixed(2)} degC against ${a.toFixed(2)} degC`); ok('Real time carries on from the equilibrium', Math.abs(T - m) < .3, `${T.toFixed(2)} -> ${m.toFixed(2)} degC`);
+  const msg = [], en = new Engine(q => msg.push(q), true), bx = flat({ bounds: bounds() }); bx.objects = [box('solid', 'Heater', [1, 1, 0], [1.5, 1.5, .5], { thermal: 'power', P: 500 })]; bx.mesh = { size: .4, growth: 2, tol: .02, solidCells: 1 }; en.handle({ type: 'equilibrium', scene: bx, probes: [] }); ok('No equilibrium when heat cannot leave', msg.some(q => q.type === 'never'), msg.map(q => q.type).join());
+  const L = ['draft', 'coarse', 'medium', 'fine', 'vfine'].map(l => { const p = PRESETS.house.make(); p.mesh.level = l; return mk(compile(p)).N; }), G = [25e3, 5e4, 1e5, 2e5, 4e5]; ok('Mesh levels reach their number of cells', L.every((v, i) => Math.abs(v / G[i] - 1) < .3), L.join(' '));
+}
 console.log(bad ? `${bad} failure(s)` : 'All checks passed'); process.exitCode = bad ? 1 : 0;

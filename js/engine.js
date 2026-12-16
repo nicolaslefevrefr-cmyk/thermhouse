@@ -2,12 +2,13 @@
 // main thread as a fallback when workers are not allowed by the host page.
 import { buildMesh, checkGeometry } from './mesher.js';
 import { Solver } from './solver.js';
+import { Equilibrium } from './equilibrium.js';
 import { setUnits } from './units.js';
 
 export class Engine {
   constructor(post, inline = false) {
     this.post = post; this.slice = inline ? 14 : 60; this.period = inline ? 120 : 70;
-    this.solver = null; this.on = false; this.probes = []; this.last = 0; this.ack = true; this.timer = 0; this.rate = 0;
+    this.solver = null; this.on = false; this.probes = []; this.last = 0; this.ack = true; this.timer = 0; this.rate = 0; this.eq = null; this.end = null;
   }
   handle(m) {
     try { this[m.type](m); } catch (e) { this.on = false; this.post({ type: 'error', text: String(e && e.message || e) }); }
@@ -19,28 +20,48 @@ export class Engine {
   }
   pack(m) { return { f: m.f, n: m.n, N: m.N, owner: m.owner, tooBig: m.tooBig, origin: m.origin }; }
   load({ scene, probes, run, keep }) {
-    this.on = false; const old = keep ? this.solver : null; const { mesh, g } = this.check({ scene });
+    this.leaveEq(true); this.end = null; this.on = false; const old = keep ? this.solver : null; const { mesh, g } = this.check({ scene });
     if (mesh.tooBig || g.issues.some(i => i.level === 'error')) { this.solver = null; this.post({ type: 'blocked' }); return; }
     this.scene = scene; this.probes = probes || []; this.solver = new Solver(scene, mesh); if (old && !old.dead) this.solver.inherit(old); this.ack = true; this.rate = 0;
     if (this.solver.issues.length) { const text = this.solver.issues[0]; this.solver = null; this.post({ type: 'blocked', text }); return; }
     this.post({ type: 'ready' }); this.frame(true);
     if (run) this.run({ on: true });
   }
+  // Search of the final state. coarse: same project on a light mesh, used as a first guess
+  equilibrium({ scene, coarse, probes, keep }) {
+    const settled = !!this.end; this.leaveEq(true); this.end = null; this.on = false; clearTimeout(this.timer); const old = keep ? this.solver : null, { mesh, g } = this.check({ scene });
+    if (mesh.tooBig || g.issues.some(i => i.level === 'error')) { this.solver = null; this.post({ type: 'blocked' }); return; }
+    const same = old && old.mesh.n.every((v, d) => v === mesh.n[d] && old.mesh.f[d].every((x, i) => Math.abs(x - mesh.f[d][i]) < 1e-9)), fine = { scene, mesh }; let rough = null;
+    if (coarse && !(settled && same)) { const m = buildMesh(coarse); m.origin = coarse.origin || [0, 0, 0]; if (!m.tooBig && m.N < mesh.N / 1.6 && !checkGeometry(coarse, m).issues.some(i => i.level === 'error')) rough = { scene: coarse, mesh: m }; }
+    this.probes = probes || []; this.begin(fine, rough, old && !old.dead ? old : null);
+  }
+  begin(fine, rough, old) {
+    this.eq = new Equilibrium(fine, rough, old); this.solver = this.eq.S; this.scene = this.eq.S.scene; this.ack = true; this.rate = 0;
+    if (this.solver.issues.length) { const text = this.solver.issues[0]; this.solver = this.eq = null; this.post({ type: 'blocked', text }); return; }
+    if (this.eq.never) { const W = this.eq.never; this.solver = this.eq.stop(); this.scene = fine.scene; this.eq = null; this.swap(); this.frame(true); this.post({ type: 'never', W }); return; }
+    this.swap(); this.frame(true); this.run({ on: true, eq: true });
+  }
+  swap() { this.post({ type: 'swap', mesh: this.pack(this.solver.mesh) }); } // the displayed mesh changes during the search
+  // Interrupted search: carry on from here, on the chosen mesh and with the real settings
+  leaveEq(drop) { const e = this.eq; if (!e) return; this.eq = null; this.rate = 0; if (drop) { this.solver = e.S; return; } const m = this.solver.mesh; this.solver = e.stop(); this.scene = e.fine.scene; if (this.solver.mesh !== m) this.swap(); }
   cond({ scene }) { // live change of materials, sources, boundary conditions or numerical settings
     if (!this.solver) return; setUnits(scene.units);
     const by = new Map(scene.objects.map(o => [o.id, o])); // object indices must stay stable
     this.scene = { ...scene, objects: this.scene.objects.map(o => by.get(o.id) || o) };
+    this.end = null; if (this.eq) { const e = this.eq, by = new Map(scene.objects.map(o => [o.id, o])); this.begin({ scene: { ...scene, objects: e.fine.scene.objects.map(o => by.get(o.id) || o) }, mesh: e.fine.mesh }, null, e.S); return; }
     this.solver.setConditions(this.scene, false); if (this.solver.issues.length) this.post({ type: 'note', text: this.solver.issues[0] }); if (!this.on) this.frame(true);
   }
   setProbes({ probes }) { this.probes = probes; if (this.solver && !this.on) this.frame(true); }
-  run({ on }) { this.on = on && !!this.solver; this.clock = performance.now(); clearTimeout(this.timer); if (this.on) this.loop(); else if (this.solver) this.frame(true); }
+  run({ on, eq }) { if (!eq) this.leaveEq(); if (on) this.end = null; this.on = on && !!this.solver; this.clock = performance.now(); clearTimeout(this.timer); if (this.on) this.loop(); else if (this.solver) this.frame(true); }
   received() { this.ack = true; }
   loop() {
     if (!this.on) return;
     const t0 = performance.now(), s0 = this.solver.tTh; let n = 0, t = t0;
     do {
-      if (!this.solver.advance()) { this.on = false; this.frame(true); this.post({ type: 'diverged' }); return; }
+      if (!(this.eq ? this.eq : this.solver).advance()) { this.leaveEq(); this.on = false; this.frame(true); this.post({ type: 'diverged' }); return; }
       n++; t = performance.now();
+      if (this.eq && this.eq.S !== this.solver) { this.solver = this.eq.S; this.scene = this.solver.scene; this.swap(); this.ack = true; this.frame(true); }
+      if (this.eq && this.eq.done) { const e = this.eq; this.eq = null; this.scene = e.fine.scene; this.on = false; this.ms = (t - t0) / n; this.end = { ...e.result, eq: e.status() }; this.frame(true); this.post({ type: 'settled', ok: e.settled }); return; }
     } while (t - t0 < this.slice);
     const dt = Math.max(1, t - this.clock); this.clock = t;
     const r = (this.solver.tTh - s0) / dt * 1000; this.rate = this.rate ? this.rate * 0.9 + r * 0.1 : r; this.ms = (t - t0) / n;
@@ -50,6 +71,6 @@ export class Engine {
   frame(force) {
     const now = performance.now(); if (!force && (!this.ack || now - this.last < this.period)) return;
     this.last = now; this.ack = false; const S = this.solver, data = S.fields();
-    this.post({ type: 'frame', data, report: { ...S.report(), rate: this.rate, ms: this.ms || 0 }, ids: this.scene.objects.map(o => o.id), probes: this.probes.map(p => ({ id: p.id, ...S.sample(p.pos) })) }, [data.buffer]);
+    this.post({ type: 'frame', data, report: { ...S.report(), rate: this.rate, ms: this.ms || 0, N: S.mesh.N, ...(this.eq ? { eq: this.eq.status() } : this.end || {}) }, ids: this.scene.objects.map(o => o.id), probes: this.probes.map(p => ({ id: p.id, ...S.sample(p.pos) })) }, [data.buffer]);
   }
 }

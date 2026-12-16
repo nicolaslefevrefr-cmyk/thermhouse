@@ -129,6 +129,25 @@ function axisLines(scene, d) {
   return Float64Array.from(out);
 }
 
+// Ready-made mesh levels. Each one aims at a number of cells; the cell size is worked out for the model at hand.
+// simple: staircases are drawn with a few blocks, which keeps mesh lines for the rooms.
+export const MESH_LEVELS = {
+  draft: { name: 'Draft', cells: 25e3, growth: 2.5, simple: true },
+  coarse: { name: 'Coarse', cells: 50e3, growth: 2, simple: true },
+  medium: { name: 'Medium', cells: 1e5, growth: 1.7, simple: true },
+  fine: { name: 'Fine', cells: 2e5, growth: 1.5 },
+  vfine: { name: 'Very fine', cells: 4e5, growth: 1.35 }
+};
+const SIZES = [0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.27, 0.25, 0.22, 0.2, 0.18, 0.16, 0.15, 0.14, 0.13, 0.12, 0.11, 0.1, 0.09, 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.025, 0.02];
+export const countCells = scene => [0, 1, 2].reduce((n, d) => n * (axisLines(scene, d).length - 1), 1);
+export function fitLevel(scene, key) {
+  const L = MESH_LEVELS[key], m = { ...scene.mesh, level: key, growth: L.growth, solidCells: 1 }, memo = new Map(), top = scene.mesh.maxCells || 600000;
+  const N = i => { if (!memo.has(i)) memo.set(i, countCells({ ...scene, mesh: { ...m, size: SIZES[i] } })); return memo.get(i); }, far = i => Math.abs(Math.log(N(i) / L.cells)) + (N(i) > top ? 100 : 0);
+  let a = 0, b = SIZES.length - 1; while (b - a > 1) { const c = (a + b) >> 1; N(c) < L.cells ? a = c : b = c; } // the count grows as the size shrinks
+  let k = a; for (let i = Math.max(0, a - 1); i <= Math.min(SIZES.length - 1, b + 1); i++) if (far(i) < far(k) - 1e-9) k = i;
+  return { ...m, size: SIZES[k], cells: N(k) };
+}
+
 // Full mesh: face coordinates + owner map (-1 = air, -2 = outdoors, otherwise index in scene.objects)
 export function buildMesh(scene) {
   const f = [axisLines(scene, 0), axisLines(scene, 1), axisLines(scene, 2)];
@@ -198,7 +217,8 @@ const fmt = fine;
 // Geometry checks. Each issue: {level:'error'|'warn'|'info', text, ids, fix?}
 // fix = list of {id, axis, side, to}: move one face of an object to a coordinate.
 export function checkGeometry(scene, mesh) {
-  const out = [], tol = scene.mesh.tol, base = scene.mesh.size, D = scene.domain, O = scene.origin || [0, 0, 0];
+  const out = [], tol = scene.mesh.tol, base = Math.min(0.25, scene.mesh.size), // coarse levels must not flag ordinary clearances
+     D = scene.domain, O = scene.origin || [0, 0, 0];
   const S = scene.objects.filter(o => !o.disabled && o.kind === 'solid'), B = new Map(scene.objects.map(o => [o.id, aabb(o)]));
   const eps = 1e-5;
   // True when the mesh has no air left at this point: the mesher merged the gap

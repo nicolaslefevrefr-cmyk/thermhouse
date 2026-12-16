@@ -112,3 +112,9 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font
 #lvmenu{position:absolute;left:50%;top:62px;transform:translateX(-50%);z-index:9;width:min(330px,calc(100% - 20px));padding:4px 14px 14px;box-shadow:0 8px 28px #17242e2e;display:flex;flex-direction:column;gap:7px}
 th{font-weight:600;color:var(--soft)}
 @media(max-width:619px){#levels{top:62px;transform:none;left:8px;max-height:50%}#levels button{padding:5px 9px;font-size:12px}}
+/* Equilibrium search and mesh levels */
+.go2{display:flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--line);border-radius:var(--r);background:var(--paper);color:var(--ink);font-weight:650;height:42px;min-width:42px;padding:0 10px;flex:none}.go2.on{background:var(--ink);color:#fff;border-color:var(--ink)}.go2 span{display:none}
+@media(min-width:760px){.go2 span{display:inline}}
+.mlev{display:grid;gap:2px;margin:2px 0 8px}.mlev .mh,.mlev button{display:grid;grid-template-columns:1.25fr .8fr 1fr .7fr;gap:6px;align-items:center;text-align:right;padding:0 10px}.mlev .mh{font-size:12px;color:var(--soft);padding-bottom:2px}.mlev .mh span:first-child,.mlev b{text-align:left}
+.mlev button{min-height:38px;border:1px solid transparent;border-radius:var(--r);background:none;color:var(--ink);font:inherit;font-variant-numeric:tabular-nums;cursor:pointer}.mlev b{font-weight:600}.mlev button:hover{background:var(--wash)}.mlev button[aria-checked=true]{border-color:var(--ink);background:var(--wash)}
+.mlev .hint{margin-top:8px}
