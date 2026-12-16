@@ -5,10 +5,12 @@ import { Solver } from './solver.js';
 import { Equilibrium } from './equilibrium.js';
 import { setUnits } from './units.js';
 
+export const ENGINE_BUILD = 7; // same number as BUILD in app.js: tells when a browser mixes files of two releases
 export class Engine {
   constructor(post, inline = false) {
     this.post = post; this.slice = inline ? 14 : 60; this.period = inline ? 120 : 70;
     this.solver = null; this.on = false; this.probes = []; this.last = 0; this.ack = true; this.timer = 0; this.rate = 0; this.eq = null; this.end = null;
+    this.post({ type: 'hello', build: ENGINE_BUILD });
   }
   handle(m) {
     try { this[m.type](m); } catch (e) { this.on = false; this.post({ type: 'error', text: String(e && e.message || e) }); }

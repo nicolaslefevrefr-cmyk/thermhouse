@@ -150,7 +150,21 @@ function saveComponent() { const S = spread(sel.ids).filter(i => ['object', 'gro
 const componentItem = c => ({ n: c.name, k: 'solid', s: c.size, object: q => { const g = { id: newId('g'), name: c.name, section: 'objects', parent: null }; if (c.objects.length > 1) scene.groups.push(g); return c.objects.map(o => ({ ...clone(o), id: newId(), level: scene.level, group: c.objects.length > 1 ? g.id : null, pos: [o.pos[0] + q.x, o.pos[1] + q.y, o.pos[2]] })); } });
 
 // ------------------------------------------------------------------ engine
-const engine = startEngine(onMsg);
+// Files of two releases mixed by a browser cache: empty the caches, download everything again, reload once.
+const BUILD = 7; let sane = false;
+async function repair() {
+  const K = 'thermaison-repair'; try { if (sessionStorage.getItem(K) === String(BUILD)) { toast('The app is only partly updated. Close it, wait ten minutes and open it again.'); return; } sessionStorage.setItem(K, String(BUILD)); } catch (e) { return; }
+  toast('Finishing the update…'); try {
+    if ('serviceWorker' in navigator) for (const r of await navigator.serviceWorker.getRegistrations()) if (new URL(r.scope).pathname === new URL('./', location.href).pathname) await r.unregister();
+    if ('caches' in window) for (const k of await caches.keys()) if (k.startsWith('thermaison-')) await caches.delete(k);
+    const L = new Set([location.href.split('#')[0], new URL('js/worker.js', document.baseURI).href, ...performance.getEntriesByType('resource').map(e => e.name).filter(u => u.startsWith(location.origin))]); await Promise.all([...L].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+  } catch (e) { /* the reload may still be enough */ }
+  location.reload();
+}
+const engine = startEngine(m => {
+  if (!sane) { sane = true; if (m.type !== 'hello' || m.build !== BUILD) { repair(); return; } }
+  if (m.type !== 'hello') onMsg(m);
+});
 function onMsg(m) {
   if (m.type === 'mesh') { if (m.req) { if (m.req !== req) return; preview = m; } else { preview = m; pend = m; } syncMesh(); renderIssues(); transport(); }
   else if (m.type === 'ready') { sim.mesh = pend.mesh; sim.data = null; syncMesh(true); }
@@ -563,5 +577,9 @@ window.__app = { view, plan, get sim() { return sim; }, get scene() { return sce
 // Installable app (only in the deployed version)
 if (document.querySelector('link[rel=manifest]')) {
   let ev = null; const b = $('#install'); addEventListener('beforeinstallprompt', e => { e.preventDefault(); ev = e; b.hidden = false; }); addEventListener('appinstalled', () => { b.hidden = true; }); b.onclick = async () => { if (!ev) return; ev.prompt(); await ev.userChoice; ev = null; b.hidden = true; };
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('service-worker.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const had = !!navigator.serviceWorker.controller; // a new release has just been installed: reload, unless results would be lost
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; if (!sim.rep && !running) location.reload(); else toast('A new version is ready. Close and reopen the app to use it.'); });
+    navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' }).catch(() => {});
+  }
 }
