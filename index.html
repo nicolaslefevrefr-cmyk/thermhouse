@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Thermaison, 3D house thermal simulator</title>
+<meta name="description" content="Draw a house plan, then watch heat and air move through it in 3D, in real time.">
+<meta name="theme-color" content="#f7f9fb">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="top">
+  <b class="brand">Thermaison</b>
+  <nav id="tabs" role="tablist" aria-label="Modules">
+    <button role="tab" data-mode="model">Model</button>
+    <button role="tab" data-mode="simulation">Simulation</button>
+    <button role="tab" data-mode="results">Results</button>
+  </nav>
+  <div class="top-r">
+    <button class="ic" id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0 -3)"/></svg></button>
+    <button class="ic" id="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0 -3)"/></svg></button>
+    <button class="ic" id="install" title="Install the app" aria-label="Install the app" hidden><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg></button>
+  </div>
+</header>
+<main id="main">
+  <aside id="left" class="panel" aria-label="Project panel"></aside>
+  <section id="stage">
+    <canvas id="view" aria-label="3D view"></canvas>
+    <canvas id="plan" aria-label="Floor plan" hidden></canvas>
+    <button class="edge l" id="openL" aria-label="Show or hide the left panel"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+    <button class="edge r" id="openR" aria-label="Show or hide the right panel"><svg viewBox="0 0 24 24"><path d="M4 6h9m5 0h2M4 12h3m5 0h8M4 18h9m5 0h2"/><circle cx="15.5" cy="6" r="2"/><circle cx="9.5" cy="12" r="2"/><circle cx="15.5" cy="18" r="2"/></svg></button>
+    <div id="viewbar" class="float"></div>
+    <div id="lib" class="float" hidden></div>
+    <div id="levels" class="float" hidden></div>
+    <div id="lvmenu" class="float" hidden></div>
+    <div id="foot"><div id="hint" class="float" hidden></div><div id="sub" class="float"></div><div id="zones" class="float" hidden></div></div>
+    <div id="scale" hidden><span id="sname"></span><div class="bar"><div id="sgrad"></div><i id="smark"></i></div><div id="sticks"></div></div>
+    <div id="readout" hidden></div>
+    <div id="chip" hidden></div>
+    <div id="toast" role="status" hidden></div>
+  </section>
+  <aside id="right" class="panel" aria-label="Properties and monitor"><div id="rhead"></div><div id="props"></div><div id="monitor" hidden></div></aside>
+</main>
+<footer id="bar">
+  <button id="play" class="go"></button>
+  <button id="reset" class="ic" title="Restart from zero" aria-label="Restart from zero"><svg viewBox="0 0 24 24"><path d="M5 5v5h5M5.5 10A7.5 7.5 0 1 1 4.6 14"/></svg></button>
+  <dl><div><dt>Simulated time</dt><dd id="b-t">0 s</dd></div><div><dt>Mean air</dt><dd id="b-a">–</dd></div><div class="opt"><dt>Trend</dt><dd id="b-d">–</dd></div><div class="opt"><dt>Speed</dt><dd id="b-r">–</dd></div></dl>
+  <button id="status" aria-label="Show the checks"></button>
+</footer>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
