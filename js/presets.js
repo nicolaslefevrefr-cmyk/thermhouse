@@ -38,8 +38,40 @@ export const LIBRARY = [
   ['Analysis', [
     { n: 'Probe', k: 'probe', s: [0, 0, 0], z: 1.2 }, { n: 'Refinement zone', k: 'refine', s: [1, 1, 1], z: 0.2 }]]
 ];
-export function fromLibrary(item, list, x = 0, y = 0, rotZ = 0) { return make(item.k, nextName(list, item.n), [x, y, item.z + item.s[2] / 2], item.s, { ...(item.x || {}), rotZ, ...(item.wall !== undefined ? { wall: item.wall } : {}) }); }
+export function fromLibrary(item, list, x = 0, y = 0, rotZ = 0) { return make(item.k, nextName(list, item.n), [x, y, item.z + item.s[2] / 2], item.s, { ...(item.x || {}), model: item.n, rotZ, ...(item.wall !== undefined ? { wall: item.wall } : {}) }); }
 export const item = n => LIBRARY.flatMap(c => c[1]).find(i => i.n === n);
+
+// ---------------------------------------------------------------- type of an object
+// model: name of the library entry the object comes from. Files saved before it existed: deduced from the name, then from the behaviour.
+export function typeOf(o) {
+  const ok = i => i && i.k === o.kind ? i : null, t = ok(item(o.model)) || ok(item(String(o.name || '').replace(/ \d+$/, ''))); if (t) return t;
+  return item({ solid: o.thermal === 'power' ? 'Electric heater' : o.thermal === 'temp' ? 'Radiator' : o.shape === 'cyl' ? 'Column' : o.shape === 'sphere' ? 'Sphere' : 'Block', fan: !o.tempOn ? 'Fan' : o.T < 20 ? 'Air conditioner' : 'Warm air blower', heat: 'Person', opening: 'Cut-out', refine: 'Refinement zone', probe: 'Probe', stairs: o.detail === 'hole' ? 'Floor opening' : 'Stairs' }[o.kind]);
+}
+const near = (a, b) => Math.abs(a - b) < 1e-6, stdSize = (o, t) => o.size.every((v, i) => near(v, t.s[i])), KEEP = ['id', 'level', 'group', 'hidden', 'disabled', 'localCell', 'rotZ'];
+export const isStandard = o => stdSize(o, typeOf(o));
+// New size, with the back, the underside and the sideways position unchanged
+function resize(o, size, z, top = Infinity) { // top: ceiling height, so that a taller type does not go through it
+  const t = (o.rotZ || 0) * Math.PI / 180, d = (size[1] - o.size[1]) / 2, low = z ?? o.pos[2] - o.size[2] / 2, under = low + size[2] > top + 1e-6 ? Math.max(Math.min(low, 0), top - size[2]) : low, r = v => +v.toFixed(4); // local +y is the front
+  o.pos = [r(o.pos[0] - Math.sin(t) * d), r(o.pos[1] + Math.cos(t) * d), r(under + size[2] / 2)]; o.size = [...size];
+}
+export const standardSize = (o, top) => resize(o, typeOf(o).s, null, top);
+// Door, window or passage: same place in the wall, usual size of the new type unless it was changed by hand
+export function retypeOpening(P, e, type) {
+  const a = OPENINGS[e.type], b = OPENINGS[type]; if (!b || a === b) return; if (['w', 'h', 'sill'].every(k => near(e[k], a[k]))) Object.assign(e, { w: b.w, h: b.h }); e.sill = near(e.sill, a.sill) ? b.sill : e.sill; e.h = Math.max(0.1, Math.min(e.h, P.height - e.sill));
+  if (new RegExp(`^${a.name}( \\d+)?$`).test(e.name)) e.name = nextName(P.openings.filter(q => q !== e), b.name); e.type = type; e.material = b.material; e.open = false; if (type === 'opening') e.faces = {}; cleanup(P);
+}
+// Turns an object into another type, in place: same identity, position, orientation and level; settings of the new type.
+// The usual size of the new type is used; a size set by hand is kept between heating, cooling and air devices. memo remembers the settings of each type already tried.
+export function retype(o, name, list, memo = {}, top) {
+  const to = item(name), from = typeOf(o); if (!to || to === from) return false;
+  memo[from.n] = JSON.parse(JSON.stringify(o)); const old = memo[name], raw = o.kind === 'probe' || to.k === 'probe' || o.kind === 'stairs' || to.k === 'stairs', dev = LIBRARY.slice(0, 2).flatMap(c => c[1]), std = raw || stdSize(o, from) || !(dev.includes(from) && dev.includes(to));
+  const moved = Math.abs(o.pos[2] - o.size[2] / 2 - (from.z + o.size[2] > top ? Math.max(0, top - o.size[2]) : from.z)) > 1e-3, n = old ? { ...old } : make(to.k, '', [0, 0, 0], null, { ...(to.x || {}), ...(to.wall !== undefined ? { wall: to.wall } : {}) });
+  for (const k of KEEP) if (o[k] !== undefined) n[k] = o[k]; else delete n[k];
+  n.model = name; n.name = new RegExp(`^${from.n}( \\d+)?$`).test(o.name) ? nextName(list.filter(q => q !== o), name) : o.name;
+  if (o.kind === 'solid' && to.k === 'solid' && !old) n.faces = o.faces || {}; // surface conditions stay with a solid
+  n.pos = [...o.pos]; n.size = [...o.size]; resize(n, old && std ? old.size : std ? to.s : o.size, moved ? null : to.z, top);
+  for (const k of Object.keys(o)) delete o[k]; Object.assign(o, n); return true;
+}
 
 export const OPENINGS = { door: { name: 'Door', w: 0.9, h: 2.1, sill: 0, material: 'door' }, window: { name: 'Window', w: 1.2, h: 1.2, sill: 0.9, material: 'glass2' }, opening: { name: 'Passage', w: 1.2, h: 2.1, sill: 0, material: 'door' } };
 export function makeOpening(P, type, wall, s, x = {}) { const d = OPENINGS[type], o = { id: newId('d'), type, wall, s, w: d.w, h: d.h, sill: d.sill, material: d.material, open: false, flip: 0, faces: {}, ...x, name: x.name || nextName(P.openings, d.name) }; fit(P, o); return o; }

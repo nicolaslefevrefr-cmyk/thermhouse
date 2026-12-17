@@ -2,7 +2,7 @@
 import { PRESETS, emptyScene, bounds, box, make } from '../js/presets.js';
 import * as PL from '../js/plan.js';
 import { compile, geoSig } from '../js/compile.js';
-import { TEMPLATES, fromTemplate, sanitize } from '../js/presets.js';
+import { TEMPLATES, fromTemplate, sanitize, LIBRARY, fromLibrary, item, retype, typeOf } from '../js/presets.js';
 import { buildMesh, checkGeometry, applyFix } from '../js/mesher.js';
 import { Solver } from '../js/solver.js';
 import { Equilibrium } from '../js/equilibrium.js';
@@ -97,5 +97,14 @@ for (const k of ['room', 'house', 'ell', 'duplex', 'ac', 'vent']) { const s = co
   ok('Equilibrium = real-time run over 24 h', E.settled && Math.abs(T - a) < .3, `${T.toFixed(2)} degC against ${a.toFixed(2)} degC`); ok('Real time carries on from the equilibrium', Math.abs(T - m) < .3, `${T.toFixed(2)} -> ${m.toFixed(2)} degC`);
   const msg = [], en = new Engine(q => msg.push(q), true), bx = flat({ bounds: bounds() }); bx.objects = [box('solid', 'Heater', [1, 1, 0], [1.5, 1.5, .5], { thermal: 'power', P: 500 })]; bx.mesh = { size: .4, growth: 2, tol: .02, solidCells: 1 }; en.handle({ type: 'equilibrium', scene: bx, probes: [] }); ok('No equilibrium when heat cannot leave', msg.some(q => q.type === 'never'), msg.map(q => q.type).join());
   const L = ['draft', 'coarse', 'medium', 'fine', 'vfine'].map(l => { const p = PRESETS.house.make(); p.mesh.level = l; return mk(compile(p)).N; }), G = [25e3, 5e4, 1e5, 2e5, 4e5]; ok('Mesh levels reach their number of cells', L.every((v, i) => Math.abs(v / G[i] - 1) < .3), L.join(' '));
+}
+{ // Changing the type of an object
+  const R = PRESETS.room.make(), names = LIBRARY.flatMap(c => c[1]).map(i => i.n); let bad1 = '';
+  for (const a of names) for (const b of names) if (a !== b) { const s = JSON.parse(JSON.stringify(R)), q = fromLibrary(item(a), s.objects, 2, 1.5, 90), id = q.id; q.level = s.levels[0].id; s.objects.push(q); const ref = JSON.stringify(fromLibrary(item(b), [], 2, 1.5, 90).size), back = JSON.stringify(q), memo = {};
+    retype(q, b, s.objects, memo, 2.5); if (q.id !== id || typeOf(q).n !== b || !q.name.startsWith(b) || !Number.isFinite(q.pos[0] + q.pos[1] + q.pos[2]) || JSON.stringify(q.size) !== ref) bad1 += ` ${a}>${b}`;
+    retype(q, a, s.objects, memo, 2.5); const o = JSON.parse(back); for (const k in o) if (!['name', 'pos'].includes(k) && JSON.stringify(o[k]) !== JSON.stringify(q[k])) bad1 += ` ${a}<${b}:${k}`; if (o.pos.some((v, i) => Math.abs(v - q.pos[i]) > .002)) bad1 += ` ${a}<${b}:pos`; }
+  ok(`Object types: ${names.length} x ${names.length} changes and back`, !bad1, bad1.slice(0, 200));
+  { const q = fromLibrary(item('Radiator'), [], 2, 1.5), m = {}; q.size[0] = 1.8; const z = q.pos[2], go = t => retype(q, t, [q], m, 2.5); go('Fan'); const a = q.size[0]; go('Air conditioner'); go('Person'); const b = q.size[0], g = q.pos[2] - q.size[2] / 2; go('Radiator'); ok('Size set by hand kept between devices only', a === 1.8 && b === .4 && Math.abs(g) < 1e-3 && q.size[0] === 1.8 && Math.abs(q.pos[2] - z) < 2e-3, `${a} ${b} ${g} ${q.size[0]} ${q.pos[2]}`); }
+  let bad2 = ''; for (const b of names) { const s = JSON.parse(JSON.stringify(R)); s.mesh.level = 'draft'; const q = s.objects.find(o => o.thermal === 'power' || o.thermal === 'temp' || o.kind === 'fan'); retype(q, b, s.objects, {}, 2.5); const c = compile(sanitize(JSON.parse(JSON.stringify(s)))), S = new Solver(c, mk(c)); for (let i = 0; i < 5; i++) if (!S.advance()) bad2 += ' ' + b; if (!Number.isFinite(S.report().Tair)) bad2 += ' ' + b; } ok('Every type can be simulated after a change', !bad2, bad2);
 }
 console.log(bad ? `${bad} failure(s)` : 'All checks passed'); process.exitCode = bad ? 1 : 0;

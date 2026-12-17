@@ -15,6 +15,9 @@ Draw a house plan, then watch heat and air move through it in 3D, in real time. 
 - **Results**: slices, 3D zones (hottest X % and coldest Y % of the air, or above / below a value), a cloud of the whole volume, air trails, arrows, coloured surfaces and probes.
 - Shortcuts: V select, W wall, R room, D door, N window, P passage, M dimension, Ctrl+Z / Ctrl+Shift+Z, Ctrl+G group, Ctrl+D duplicate, arrows to nudge, Delete, Esc.
 
+## Objects
+Every object has a **Type** (heater, fan, person, furniture...) that can be changed at any time, even during a run: position, orientation and name are kept, settings and size follow the new type. Doors, windows and passages can be swapped too.
+
 ## Calculation
 - **Run** follows the warm-up in (accelerated) real time. **Find equilibrium** goes straight to the state reached after a very long time: solids have almost no heat capacity during the search, a light mesh gives the first guess, the power imbalance corrects the air temperature, and the result is an average accepted only when gains balance losses. Run then carries on from there with the real heat capacities.
 - **Mesh levels** (Draft to Very fine) aim at 25k, 50k, 100k, 200k and 400k grid cells; the cell size is worked out for each model. Up to Medium, staircases linked to a floor are simplified to a few blocks. Custom gives access to every setting.
