@@ -5,7 +5,7 @@ import { Solver } from './solver.js';
 import { Equilibrium } from './equilibrium.js';
 import { setUnits } from './units.js';
 
-export const ENGINE_BUILD = 8; // same number as BUILD in app.js: tells when a browser mixes files of two releases
+export const ENGINE_BUILD = 9; // same number as BUILD in app.js: tells when a browser mixes files of two releases
 export class Engine {
   constructor(post, inline = false) {
     this.post = post; this.slice = inline ? 14 : 60; this.period = inline ? 120 : 70;
@@ -22,6 +22,7 @@ export class Engine {
   }
   pack(m) { return { f: m.f, n: m.n, N: m.N, owner: m.owner, tooBig: m.tooBig, origin: m.origin }; }
   load({ scene, probes, run, keep }) {
+    this.held = null;
     this.leaveEq(true); this.end = null; this.on = false; const old = keep ? this.solver : null; const { mesh, g } = this.check({ scene });
     if (mesh.tooBig || g.issues.some(i => i.level === 'error')) { this.solver = null; this.post({ type: 'blocked' }); return; }
     this.scene = scene; this.probes = probes || []; this.solver = new Solver(scene, mesh); if (old && !old.dead) this.solver.inherit(old); this.ack = true; this.rate = 0;
@@ -29,8 +30,23 @@ export class Engine {
     this.post({ type: 'ready' }); this.frame(true);
     if (run) this.run({ on: true });
   }
+  // Results read from a project file: same mesh, saved fields, ready to display or to carry on
+  restore({ scene, probes, state }) {
+    this.leaveEq(true); this.end = null; this.on = false; clearTimeout(this.timer); const { mesh, g } = this.check({ scene });
+    if (mesh.tooBig || g.issues.some(i => i.level === 'error')) { this.solver = null; this.post({ type: 'blocked' }); return; }
+    const S = new Solver({ ...scene, solver: { ...scene.solver, steadyWalls: false } }, mesh); S.scene = scene; // the saved state replaces the initial one
+    if (S.issues.length || !S.loadState(state)) { this.solver = null; this.post({ type: 'restored', ok: false }); return; }
+    this.scene = scene; this.probes = probes || []; this.solver = S; this.end = state.end || null; this.held = state.rep || null; this.ack = true; // held: balances of the saved step, shown until the next one this.rate = 0;
+    this.post({ type: 'ready' }); this.frame(true); this.post({ type: 'restored', ok: true, eq: !!this.end });
+  }
+  // State of the current calculation, for a project file. None during the first stage of an equilibrium search (light mesh).
+  snapshot({ id }) {
+    const S = this.solver, ok = S && !S.dead && (!this.eq || S.mesh === this.eq.fine.mesh);
+    this.post({ type: 'snapshot', id, state: ok ? { ...S.saveState(), N: S.mesh.N, end: this.end, rep: { ...S.report(), ...(this.held || {}) } } : null });
+  }
   // Search of the final state. coarse: same project on a light mesh, used as a first guess
   equilibrium({ scene, coarse, probes, keep }) {
+    this.held = null;
     const settled = !!this.end; this.leaveEq(true); this.end = null; this.on = false; clearTimeout(this.timer); const old = keep ? this.solver : null, { mesh, g } = this.check({ scene });
     if (mesh.tooBig || g.issues.some(i => i.level === 'error')) { this.solver = null; this.post({ type: 'blocked' }); return; }
     const same = old && old.mesh.n.every((v, d) => v === mesh.n[d] && old.mesh.f[d].every((x, i) => Math.abs(x - mesh.f[d][i]) < 1e-9)), fine = { scene, mesh }; let rough = null;
@@ -47,14 +63,14 @@ export class Engine {
   // Interrupted search: carry on from here, on the chosen mesh and with the real settings
   leaveEq(drop) { const e = this.eq; if (!e) return; this.eq = null; this.rate = 0; if (drop) { this.solver = e.S; return; } const m = this.solver.mesh; this.solver = e.stop(); this.scene = e.fine.scene; if (this.solver.mesh !== m) this.swap(); }
   cond({ scene }) { // live change of materials, sources, boundary conditions or numerical settings
-    if (!this.solver) return; setUnits(scene.units);
+    if (!this.solver) return; setUnits(scene.units); this.held = null;
     const by = new Map(scene.objects.map(o => [o.id, o])); // object indices must stay stable
     this.scene = { ...scene, objects: this.scene.objects.map(o => by.get(o.id) || o) };
     this.end = null; if (this.eq) { const e = this.eq, by = new Map(scene.objects.map(o => [o.id, o])); this.begin({ scene: { ...scene, objects: e.fine.scene.objects.map(o => by.get(o.id) || o) }, mesh: e.fine.mesh }, null, e.S); return; }
     this.solver.setConditions(this.scene, false); if (this.solver.issues.length) this.post({ type: 'note', text: this.solver.issues[0] }); if (!this.on) this.frame(true);
   }
   setProbes({ probes }) { this.probes = probes; if (this.solver && !this.on) this.frame(true); }
-  run({ on, eq }) { if (!eq) this.leaveEq(); if (on) this.end = null; this.on = on && !!this.solver; this.clock = performance.now(); clearTimeout(this.timer); if (this.on) this.loop(); else if (this.solver) this.frame(true); }
+  run({ on, eq }) { if (!eq) this.leaveEq(); if (on) this.end = this.held = null; this.on = on && !!this.solver; this.clock = performance.now(); clearTimeout(this.timer); if (this.on) this.loop(); else if (this.solver) this.frame(true); }
   received() { this.ack = true; }
   loop() {
     if (!this.on) return;
@@ -73,6 +89,6 @@ export class Engine {
   frame(force) {
     const now = performance.now(); if (!force && (!this.ack || now - this.last < this.period)) return;
     this.last = now; this.ack = false; const S = this.solver, data = S.fields();
-    this.post({ type: 'frame', data, report: { ...S.report(), rate: this.rate, ms: this.ms || 0, N: S.mesh.N, ...(this.eq ? { eq: this.eq.status() } : this.end || {}) }, ids: this.scene.objects.map(o => o.id), probes: this.probes.map(p => ({ id: p.id, ...S.sample(p.pos) })) }, [data.buffer]);
+    this.post({ type: 'frame', data, report: { ...S.report(), ...(this.held || {}), rate: this.rate, ms: this.ms || 0, N: S.mesh.N, ...(this.eq ? { eq: this.eq.status() } : this.end || {}) }, ids: this.scene.objects.map(o => o.id), probes: this.probes.map(p => ({ id: p.id, ...S.sample(p.pos) })) }, [data.buffer]);
   }
 }

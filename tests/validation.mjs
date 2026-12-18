@@ -5,6 +5,7 @@ import { compile, geoSig } from '../js/compile.js';
 import { TEMPLATES, fromTemplate, sanitize, LIBRARY, fromLibrary, item, retype, typeOf } from '../js/presets.js';
 import { buildMesh, checkGeometry, applyFix } from '../js/mesher.js';
 import { Solver } from '../js/solver.js';
+import { encodeState, decodeState } from '../js/results.js';
 import { Equilibrium } from '../js/equilibrium.js';
 import { Engine } from '../js/engine.js';
 // Projects (with a plan) are compiled first; low-level scenes are used as they are
@@ -106,5 +107,13 @@ for (const k of ['room', 'house', 'ell', 'duplex', 'ac', 'vent']) { const s = co
   ok(`Object types: ${names.length} x ${names.length} changes and back`, !bad1, bad1.slice(0, 200));
   { const q = fromLibrary(item('Radiator'), [], 2, 1.5), m = {}; q.size[0] = 1.8; const z = q.pos[2], go = t => retype(q, t, [q], m, 2.5); go('Fan'); const a = q.size[0]; go('Air conditioner'); go('Person'); const b = q.size[0], g = q.pos[2] - q.size[2] / 2; go('Radiator'); ok('Size set by hand kept between devices only', a === 1.8 && b === .4 && Math.abs(g) < 1e-3 && q.size[0] === 1.8 && Math.abs(q.pos[2] - z) < 2e-3, `${a} ${b} ${g} ${q.size[0]} ${q.pos[2]}`); }
   let bad2 = ''; for (const b of names) { const s = JSON.parse(JSON.stringify(R)); s.mesh.level = 'draft'; const q = s.objects.find(o => o.thermal === 'power' || o.thermal === 'temp' || o.kind === 'fan'); retype(q, b, s.objects, {}, 2.5); const c = compile(sanitize(JSON.parse(JSON.stringify(s)))), S = new Solver(c, mk(c)); for (let i = 0; i < 5; i++) if (!S.advance()) bad2 += ' ' + b; if (!Number.isFinite(S.report().Tair)) bad2 += ' ' + b; } ok('Every type can be simulated after a change', !bad2, bad2);
+}
+{ // Results saved in a project file and read back
+  const P = PRESETS.vent.make(); P.mesh.level = 'draft'; const c = compile(P), A = new Solver(c, mk(c)); for (let i = 0; i < 150; i++) A.advance();
+  const st = await decodeState(JSON.parse(JSON.stringify(await encodeState(A.saveState())))), B = new Solver({ ...c, solver: { ...c.solver, steadyWalls: false } }, mk(c)); B.scene = c; const okL = B.loadState(st);
+  const f0 = A.fields(), f1 = B.fields(); let d = 0; for (let i = 0; i < f0.length; i++) d = Math.max(d, Math.abs(f0[i] - f1[i]));
+  for (let i = 0; i < 100; i++) { A.advance(); B.advance(); } const e = Math.abs(A.report().Tair - B.report().Tair);
+  const Q = PRESETS.vent.make(); Q.mesh.level = 'coarse'; const c2 = compile(Q), W = new Solver(c2, mk(c2));
+  ok('Saved results read back identical, and the run carries on the same', okL && d < 1e-5 && e < 1e-3, `field gap ${d.toExponential(1)}, after 100 steps ${e.toExponential(1)} K`); ok('Results refused on another mesh', !W.loadState(st));
 }
 console.log(bad ? `${bad} failure(s)` : 'All checks passed'); process.exitCode = bad ? 1 : 0;

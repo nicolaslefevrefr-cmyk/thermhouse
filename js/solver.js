@@ -597,6 +597,28 @@ export class Solver {
     this.t = o.t; this.tTh = o.tTh; this.step = o.step; this.fanMem = o.fanMem; this.setConditions(this.scene, false); this.resetEnergy();
   }
 
+  // ---------------------------------------------------------------- state saved in a project file
+  saveState() {
+    const f = a => Float32Array.from(a), F = this.fans || [];
+    return { format: 1, size: this.size, n: [...this.n], T: f(this.T), u: this.u.map(f), psi: f(this.psi), nut: f(this.nut), del: f(this.del),
+      t: this.t, tTh: this.tTh, step: this.step, dt: this.dt, rejects: this.rejects, Estore: this.Estore, Eext: this.Eext, Egross: this.Egross, en: this.en ? { ...this.en } : null,
+      pow: Array.from(this.pow || []), loss: Array.from(this.loss || []), leakP: this.leakP ? [...this.leakP] : [], leakQ: Array.from(this.leakQ || []),
+      fans: F.map(q => ({ oid: q.oid, n: q.faces.map(x => x.length), I: q.I.map(a => Array.from(a)), F: q.F.map(a => Array.from(a)), mean: q.mean })) };
+  }
+  // Restores a saved state on the same mesh. Returns false when it does not fit.
+  loadState(s) {
+    if (s.size !== this.size || !s.n || s.n.some((v, d) => v !== this.n[d])) return false;
+    this.T.set(s.T); for (let d = 0; d < 3; d++) this.u[d].set(s.u[d]); this.psi.set(s.psi); if (s.nut) this.nut.set(s.nut); if (s.del) this.del.set(s.del);
+    for (const p of this.cells) if (!Number.isFinite(this.T[p])) return false;
+    Object.assign(this, { t: s.t || 0, tTh: s.tTh || 0, step: s.step || 0, dt: s.dt || 1e-3, rejects: s.rejects || 0 });
+    this.fanMem = Object.fromEntries((s.fans || []).map(q => [q.oid, { faces: q.n.map(length => ({ length })), I: q.I.map(a => Float64Array.from(a)), F: q.F.map(a => Float64Array.from(a)), mean: q.mean || 0 }]));
+    this.setConditions(this.scene, false);
+    if (this.leakP) for (const [k, v] of s.leakP || []) if (this.leakP.has(k)) this.leakP.set(k, v);
+    if (this.leakQ && s.leakQ && s.leakQ.length === this.leakQ.length) this.leakQ = s.leakQ.slice();
+    if (this.pow && s.pow && s.pow.length === this.pow.length) this.pow.set(s.pow); if (this.loss && s.loss && s.loss.length === this.loss.length) this.loss.set(s.loss);
+    this.en = s.en || null; this.Estore = s.Estore || 0; this.Eext = s.Eext || 0; this.Egross = s.Egross || 0; this.center(); return true;
+  }
+
   // ---------------------------------------------------------------- reporting
   report() {
     const { T } = this; let lo = Infinity, hi = -Infinity, s = 0, v = 0, cs = 0, stT = 0, sv = 0;

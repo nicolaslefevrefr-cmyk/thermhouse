@@ -4,6 +4,7 @@ import { aabb, applyFix, inPoly, countCells, MESH_LEVELS } from './mesher.js';
 import { analyse, syncRooms, cleanup, geo, clearEnds, setLength, splitWall, planIssues, moveNodes, nextName, newId } from './plan.js';
 import { compile, geoSig, inherited } from './compile.js';
 import { hydrate, syncLevels, levelOf, above, below, slabOf, setAltitude, setHeight, setSlab, addLevel, removeLevel } from './levels.js';
+import { encodeState, decodeState, fingerprint } from './results.js';
 import { PRESETS, TEMPLATES, LIBRARY, OPENINGS, emptyScene, fromTemplate, applyQuality, fromLibrary, make, sanitize, typeOf, retype, retypeOpening, isStandard, standardSize } from './presets.js';
 import { View3D } from './view3d.js';
 import { Plan2D } from './plan2d.js';
@@ -151,7 +152,7 @@ const componentItem = c => ({ n: c.name, k: 'solid', s: c.size, object: q => { c
 
 // ------------------------------------------------------------------ engine
 // Files of two releases mixed by a browser cache: empty the caches, download everything again, reload once.
-const BUILD = 8; let sane = false;
+const BUILD = 9; let sane = false;
 async function repair() {
   const K = 'thermaison-repair'; try { if (sessionStorage.getItem(K) === String(BUILD)) { toast('The app is only partly updated. Close it, wait ten minutes and open it again.'); return; } sessionStorage.setItem(K, String(BUILD)); } catch (e) { return; }
   toast('Finishing the update…'); try {
@@ -172,6 +173,8 @@ function onMsg(m) {
   else if (m.type === 'swap') { sim.mesh = m.mesh; sim.data = null; syncMesh(true); }
   else if (m.type === 'settled') { running = seeking = view.running = false; transport(); rtab = 'monitor'; renderRhead(); if (innerWidth >= 1100) openPanel('right', true); renderMonitor(true); const r = sim.rep; toast(m.ok ? `Equilibrium found${Number.isFinite(r.Tair) ? `: mean air ${fT(r.Tair)}` : ''}. Press Run to carry on in real time from here.` : 'The air keeps fluctuating: this is the best average found. Details in the Monitor.'); }
   else if (m.type === 'never') { running = seeking = view.running = false; transport(); toast(`No equilibrium exists: ${num(Math.abs(m.W), 0)} W go in and no heat can leave. Add outdoor conditions or a fixed temperature.`); }
+  else if (m.type === 'snapshot') { const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.state); } }
+  else if (m.type === 'restored') { if (!m.ok) { sim.sig = null; resetHist(); toast('Project opened, but its results could not be loaded: press Run to compute them again.'); return; } rtab = 'monitor'; renderRhead(); renderMonitor(true); renderLeft(); const r = sim.rep; toast(`Project and results opened${r && Number.isFinite(r.Tair) ? `: mean air ${fT(r.Tair)}` : ''}. ${m.eq ? 'Equilibrium state.' : `After ${duration(r ? r.tTh : 0)} simulated.`} Press Run to carry on.`); }
   else if (m.type === 'note') toast(m.text);
   else if (m.type === 'frame') { engine.send({ type: 'received' }); if (!sim.sig || !sim.mesh) return; const first = !sim.rep; sim.data = m.data; sim.rep = m.report; sim.ids = m.ids; sim.probes = m.probes; view.umax = m.report.umax; if (view.m === sim.mesh && view.m) view.setData(m.data); record(); transport(); renderMonitor(); if (first && mode === 'results') renderLeft(); }
   else if (m.type === 'diverged') { running = seeking = view.running = false; transport(); toast('The simulation diverged despite smaller time steps. Lower the CFL number or the thermal acceleration.'); }
@@ -258,7 +261,7 @@ function panelModel() {
   const T = TEMPLATES[tpl.key], ti = (k, u) => lenBox(tpl[k], k, v => { tpl[k] = Math.max(1, v); }, u);
   return [head('Model', 'left'),
     sect('Project', field('Name', h('input', { className: 'txt', value: scene.name, onchange: e => commit(() => { scene.name = e.target.value; }, false) }), true),
-      h('div', { className: 'row' }, btn('New', () => { setScene(emptyScene(), true); setSub('plan'); tool('room'); }), btn('Save', save), btn('Open', () => fileIn.click())), hint1('The file keeps the model, all conditions and the analysis settings: open it, then press Run.'),
+      h('div', { className: 'row' }, btn('New', () => { setScene(emptyScene(), true); setSub('plan'); tool('room'); }), btn('Save', save), btn('Open', () => fileIn.click())), hint1('The file keeps the plan, every condition and setting, and the results of the last step. Open reloads all of it: results show up at once, and Run carries on from them.'),
       h4('Units'), h('div', { className: 'row' }, pickv(scene.units.len, Object.fromEntries(Object.entries(LENGTHS).map(([k, u]) => [k, u.name])), v => { scene.units.len = v; }), pickv(scene.units.temp, Object.fromEntries(Object.entries(TEMPS).map(([k, u]) => [k, u.name])), v => { scene.units.temp = v; })), hint1('Used everywhere in the project. You can also type another unit in any length field: 250 cm, 8 ft, 5\'6". Files always store metres and °C.'),
       h4('Start from a template'), (() => { const s = h('select', { className: 'txt', 'aria-label': 'Template', onchange: e => { tpl = { key: e.target.value, W: TEMPLATES[e.target.value].size[0], D: TEMPLATES[e.target.value].size[1], H: 2.5 }; renderLeft(); } }, Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.name))); s.value = tpl.key; return s; })(),
       h('div', { className: 'row' }, ti('W', 'width'), ti('D', 'depth'), ti('H', 'height')), btn('Create', () => { setScene(fromTemplate(tpl.key, tpl.W, tpl.D, tpl.H), true); setSub('plan'); }, 'p'),
@@ -558,8 +561,30 @@ let tt = 0; function toast(t) { const e = $('#toast'); e.textContent = t; e.hidd
 // ------------------------------------------------------------------ files
 function download(name, text, type) { const u = URL.createObjectURL(new Blob([text], { type })), a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); }
 const fname = () => (scene.name || 'project').normalize('NFD').replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'project';
-const save = () => { const { field, map, slices, pos, opacity, surf, part, nPart, partSpeed, vec, mesh, smooth, solids, auto, lo, hi, zones, zMode, zHot, zCold, zHi, zLo, zOpacity, cloud, density, focus } = view.opt; download(fname() + '.json', JSON.stringify({ ...scene, display: { field, map, slices, pos, opacity, surf, part, nPart, partSpeed, vec, mesh, smooth, solids, auto, lo, hi, zones, zMode, zHot, zCold, zHi, zLo, zOpacity, cloud, density, focus } }, null, 1), 'application/json'); toast('Project saved.'); };
-const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { setScene(sanitize(JSON.parse(await f.text())), true, false); toast('Project opened. Press Run to repeat the analysis.'); } catch (x) { toast('This file is not a Thermaison project.'); } } }); document.body.append(fileIn);
+// A project file holds the model, every condition and setting, the display, and the results of the last step when there are some
+const display = () => { const { field, map, slices, pos, opacity, surf, part, nPart, partSpeed, vec, mesh, smooth, solids, auto, lo, hi, zones, zMode, zHot, zCold, zHi, zLo, zOpacity, cloud, density, focus } = view.opt; return { field, map, slices, pos, opacity, surf, part, nPart, partSpeed, vec, mesh, smooth, solids, auto, lo, hi, zones, zMode, zHot, zCold, zHi, zLo, zOpacity, cloud, density, focus }; };
+const waiting = new Map(); let snapId = 0;
+const snapshot = () => new Promise(r => { const id = ++snapId; waiting.set(id, r); engine.send({ type: 'snapshot', id }); setTimeout(() => { if (waiting.delete(id)) r(null); }, 20000); });
+const size = n => n > 1e6 ? `${num(n / 1e6, 1)} MB` : `${num(n / 1e3, 0)} kB`;
+async function save() {
+  const doc = { ...scene, display: display() }; let note = 'Project saved. There are no results to save yet.';
+  if (sim.rep && sim.sig) { // curves are cut at the saved state: the run may go on while saving
+    if (sim.sig !== sig) note = 'Project saved without results: the model has changed since the last calculation. Press Update, then save again.';
+    else { const st = await snapshot(); if (st) { const n = hist.x.filter(x => x <= st.tTh + 1e-6).length, cut = a => a.slice(0, n), H = { x: cut(hist.x), air: cut(hist.air), in: cut(hist.in), out: cut(hist.out), st: cut(hist.st), p: Object.fromEntries(Object.entries(hist.p).map(([k, v]) => [k, cut(v)])) }; doc.results = { format: 1, saved: new Date().toISOString(), sig: fingerprint(sig), N: st.N, hist: H, state: await encodeState(st) }; note = 'Project and results saved'; } else note = 'Project saved without results: wait until the search works on the chosen mesh (step 2).'; }
+  }
+  const text = JSON.stringify(doc); download(fname() + '.json', text, 'application/json'); toast(doc.results ? `${note} (${size(text.length)}).` : note);
+}
+const unnull = a => Array.isArray(a) ? a.map(v => typeof v === 'number' ? v : NaN) : [];
+// One command opens everything: the model, and the results when the file has them
+async function openFile(text) {
+  let raw; try { raw = JSON.parse(text); setScene(sanitize(raw), true, false); } catch (x) { toast('This file is not a Thermaison project.'); return; }
+  const R = raw.results; if (!R || !R.state) { toast('Project opened. Press Run to start the analysis.'); return; }
+  if (R.sig !== fingerprint(sig)) { toast('Project opened without its results: they no longer match the model, which was changed after they were saved. Press Run to compute them again.'); return; }
+  let st; try { st = await decodeState(R.state); } catch (x) { toast('Project opened, but its results are damaged: press Run to compute them again.'); return; }
+  const H = R.hist || {}; hist = { x: unnull(H.x), air: unnull(H.air), in: unnull(H.in), out: unnull(H.out), st: unnull(H.st), p: Object.fromEntries(Object.entries(H.p || {}).map(([k, v]) => [k, unnull(v)])) };
+  sim.sig = sig; sim.C = C; engine.send({ type: 'restore', scene: C, probes: probes(C.origin), state: st }); setMode('results'); if (innerWidth < 1100) openPanel('left', false); toast('Loading the results…');
+}
+const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(await f.text()); } }); document.body.append(fileIn);
 function exportCsv() { if (!hist.x.length) { toast('Run the simulation first: there is no curve yet.'); return; } const L = scene.objects.filter(o => hist.p[o.id]), tu = Q.temp.unit(), tc = Q.temp.to, esc = s => '"' + s.replace(/"/g, '""').replace(/^[=+\-@]/, ' $&') + '"', f = v => Number.isFinite(v) ? v.toFixed(3) : ''; download(fname() + '.csv', '﻿' + [['Time (s)', `Mean air (${tu})`, ...L.map(o => `${o.name} (${tu})`), 'Gains (W)', 'Losses (W)', 'Stored (W)'].map(esc).join(','), ...hist.x.map((t, i) => [t, tc(hist.air[i]), ...L.map(o => tc(hist.p[o.id][i])), hist.in[i], hist.out[i], hist.st[i]].map(f).join(','))].join('\n'), 'text/csv'); }
 
 // ------------------------------------------------------------------ boot
@@ -582,7 +607,7 @@ addEventListener('keydown', e => {
   const s = e.shiftKey ? 0.01 : 0.05, A4 = { arrowleft: [-s, 0, 0], arrowright: [s, 0, 0], arrowup: [0, s, 0], arrowdown: [0, -s, 0], pageup: [0, 0, s], pagedown: [0, 0, -s] }[k]; if (A4 && sel.ids.length) { e.preventDefault(); nudge(...A4); return; }
   if (sub === 'plan') { if (/^[\d.]$/.test(k) && plan.tool === 'wall' && plan.pts.length) { const i = $('#len input'); if (i) { e.preventDefault(); i.focus(); i.value = k; } return; } const t = TOOLS.find(q => q[2].toLowerCase() === k); if (t) tool(t[0]); }
 });
-window.__app = { view, plan, get sim() { return sim; }, get scene() { return scene; }, get A() { return A; }, get C() { return C; }, get sel() { return sel; }, setScene, PRESETS, TEMPLATES, start, stop, setMode, setSub, select, tool, get preview() { return preview; } };
+window.__app = { view, plan, get sim() { return sim; }, get scene() { return scene; }, get A() { return A; }, get C() { return C; }, get sel() { return sel; }, setScene, PRESETS, TEMPLATES, start, stop, setMode, setSub, select, tool, get preview() { return preview; }, get hist() { return hist; }, save, commit };
 
 // Installable app (only in the deployed version)
 if (document.querySelector('link[rel=manifest]')) {
