@@ -5,7 +5,7 @@ import { Solver } from './solver.js';
 import { Equilibrium } from './equilibrium.js';
 import { setUnits } from './units.js';
 
-export const ENGINE_BUILD = 11; // same number as BUILD in app.js: tells when a browser mixes files of two releases
+export const ENGINE_BUILD = 12; // same number as BUILD in app.js: tells when a browser mixes files of two releases
 export class Engine {
   constructor(post, inline = false) {
     this.post = post; this.slice = inline ? 14 : 60; this.period = inline ? 120 : 70;
