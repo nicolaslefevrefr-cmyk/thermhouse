@@ -118,3 +118,11 @@ th{font-weight:600;color:var(--soft)}
 .mlev{display:grid;gap:2px;margin:2px 0 8px}.mlev .mh,.mlev button{display:grid;grid-template-columns:1.25fr .8fr 1fr .7fr;gap:6px;align-items:center;text-align:right;padding:0 10px}.mlev .mh{font-size:12px;color:var(--soft);padding-bottom:2px}.mlev .mh span:first-child,.mlev b{text-align:left}
 .mlev button{min-height:38px;border:1px solid transparent;border-radius:var(--r);background:none;color:var(--ink);font:inherit;font-variant-numeric:tabular-nums;cursor:pointer}.mlev b{font-weight:600}.mlev button:hover{background:var(--wash)}.mlev button[aria-checked=true]{border-color:var(--ink);background:var(--wash)}
 .mlev .hint{margin-top:8px}
+/* Augmented reality overlay */
+#ar{position:fixed;inset:0;pointer-events:none;font:15px/1.35 system-ui,sans-serif;color:#17242e;z-index:9999}#ar [hidden]{display:none!important}
+#ar .arcard{pointer-events:auto;position:absolute;left:10px;right:10px;top:10px;max-width:520px;margin:0 auto;background:rgba(255,255,255,.93);border-radius:14px;padding:10px;display:grid;gap:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)}
+#ar .arbottom{top:auto;bottom:12px}#ar .armsg{margin:0;font-size:14px}#ar .arplan{width:100%;height:auto;max-height:24vh;object-fit:contain;background:#f7f9fa;border-radius:8px}
+#ar .arrow2{display:flex;gap:8px;align-items:center}#ar .arrow2 select{flex:1;min-height:40px;font:inherit;border-radius:8px;border:1px solid #c5ced5;background:#fff;padding:0 6px}#ar .arrow2 input[type=range]{flex:1}
+#ar .arb{flex:1;min-height:44px;border-radius:10px;border:1px solid #c5ced5;background:#fff;color:#17242e;font:inherit;font-weight:600;padding:0 8px}#ar .arb.p{background:#17242e;color:#fff;border-color:#17242e}#ar .arb.on{background:#0b7a75;color:#fff;border-color:#0b7a75}#ar .arb:disabled{opacity:.4}
+#ar .ardot{position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:#e8590c;box-shadow:0 0 0 3px #fff}
+#ar .arlegend{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:grid;justify-items:center;gap:4px;background:rgba(255,255,255,.88);border-radius:10px;padding:6px 7px;font-size:13px;font-variant-numeric:tabular-nums}#ar .arlegend i{display:block;width:14px;height:150px;border-radius:7px}

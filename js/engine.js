@@ -5,7 +5,7 @@ import { Solver } from './solver.js';
 import { Equilibrium } from './equilibrium.js';
 import { setUnits } from './units.js';
 
-export const ENGINE_BUILD = 9; // same number as BUILD in app.js: tells when a browser mixes files of two releases
+export const ENGINE_BUILD = 11; // same number as BUILD in app.js: tells when a browser mixes files of two releases
 export class Engine {
   constructor(post, inline = false) {
     this.post = post; this.slice = inline ? 14 : 60; this.period = inline ? 120 : 70;
@@ -42,7 +42,7 @@ export class Engine {
   // State of the current calculation, for a project file. None during the first stage of an equilibrium search (light mesh).
   snapshot({ id }) {
     const S = this.solver, ok = S && !S.dead && (!this.eq || S.mesh === this.eq.fine.mesh);
-    this.post({ type: 'snapshot', id, state: ok ? { ...S.saveState(), N: S.mesh.N, end: this.end, rep: { ...S.report(), ...(this.held || {}) } } : null });
+    this.post({ type: 'snapshot', id, state: ok ? { ...S.saveState(), N: S.mesh.N, end: this.end, rep: { ...S.report(), ...(this.held || {}) } } : null, grid: ok ? { f: S.mesh.f, origin: S.mesh.origin, owner: S.mesh.owner, fields: S.fields(), probes: this.probes.map(p => ({ id: p.id, ...S.sample(p.pos) })) } : null });
   }
   // Search of the final state. coarse: same project on a light mesh, used as a first guess
   equilibrium({ scene, coarse, probes, keep }) {

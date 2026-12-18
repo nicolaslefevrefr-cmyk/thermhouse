@@ -5,13 +5,14 @@ const unb64 = s => { const b = atob(s), u = new Uint8Array(b.length); for (let i
 const pipe = async (u8, stream) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer());
 const zip = typeof CompressionStream !== 'undefined';
 
-async function pack(a) {
-  const f = a instanceof Float32Array ? a : Float32Array.from(a), raw = new Uint8Array(f.buffer, f.byteOffset, f.byteLength);
-  if (zip) try { return { f32: f.length, gzip: b64(await pipe(raw, new CompressionStream('gzip'))) }; } catch (e) { /* stored without compression */ }
-  return { f32: f.length, data: b64(raw) };
+export async function pack(a) { // float32 by default, or bytes for a Uint8Array
+  const u = a instanceof Uint8Array, f = u || a instanceof Float32Array ? a : Float32Array.from(a), raw = new Uint8Array(f.buffer, f.byteOffset, f.byteLength), k = u ? 'u8' : 'f32';
+  if (zip) try { return { [k]: f.length, gzip: b64(await pipe(raw, new CompressionStream('gzip'))) }; } catch (e) { /* stored without compression */ }
+  return { [k]: f.length, data: b64(raw) };
 }
-async function unpack(o) {
+export async function unpack(o) {
   let u = unb64(o.gzip || o.data || ''); if (o.gzip) u = await pipe(u, new DecompressionStream('gzip'));
+  if (o.u8 !== undefined) { if (u.byteLength !== o.u8) throw new Error('damaged array'); return u.slice(); }
   if (u.byteLength !== 4 * o.f32) throw new Error('damaged array'); return new Float32Array(u.buffer, u.byteOffset, o.f32).slice();
 }
 const ARRAYS = ['T', 'psi', 'nut', 'del'];

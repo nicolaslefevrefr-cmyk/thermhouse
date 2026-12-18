@@ -4,9 +4,10 @@ import { aabb, applyFix, inPoly, countCells, MESH_LEVELS } from './mesher.js';
 import { analyse, syncRooms, cleanup, geo, clearEnds, setLength, splitWall, planIssues, moveNodes, nextName, newId } from './plan.js';
 import { compile, geoSig, inherited } from './compile.js';
 import { hydrate, syncLevels, levelOf, above, below, slabOf, setAltitude, setHeight, setSlab, addLevel, removeLevel } from './levels.js';
-import { encodeState, decodeState, fingerprint } from './results.js';
+import { encodeState, decodeState, fingerprint, pack } from './results.js';
 import { PRESETS, TEMPLATES, LIBRARY, OPENINGS, emptyScene, fromTemplate, applyQuality, fromLibrary, make, sanitize, typeOf, retype, retypeOpening, isStandard, standardSize } from './presets.js';
 import { View3D } from './view3d.js';
+import { ARView, arSupported } from './ar.js';
 import { Plan2D } from './plan2d.js';
 import { FIELDS, MAPS, css, fieldUnit, fieldTo, fieldFrom } from './colormap.js';
 import { Chart, num, duration } from './chart.js';
@@ -17,7 +18,7 @@ const $ = s => document.querySelector(s), KEY = 'thermaison.scene.v2', CKEY = 't
 const SIDES = { xmin: 'West (X min)', xmax: 'East (X max)', ymin: 'South (Y min)', ymax: 'North (Y max)', zmin: 'Bottom (Z min)', zmax: 'Top (Z max)' };
 const KCOL = { fan: '#0b7a75', heat: '#d9622b', opening: '#3b82c4', refine: '#7c5cc4', probe: '#17242e', stairs: '#8a6a44' };
 const COND = { temp: ['Set temperature', '#d8431f'], power: ['Heating power', '#e8890c'], flux: ['Heat flux', '#f2b200'], conv: ['Convection', '#2f74c9'], adiabatic: ['Adiabatic', '#8794a0'], supply: ['Air supply', '#0b7a75'], extract: ['Air extract', '#6a4ce2'], leak: ['Air leak', '#0e8fb0'] };
-const IC = { eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', off: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM4 4l16 16"/>', del: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>', x: '<path d="m6 6 12 12M18 6 6 18"/>', play: '<path d="M7 4v16l13-8z"/>', stop: '<path d="M6 6h12v12H6z"/>', eq: '<path d="M3 19C7 19 7 8 13 8h8M13 3.500h8"/>', pause: '<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>', chev: '<path d="m8 5 8 7-8 7"/>',
+const IC = { ar: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M9 10l3-1.8 3 1.8v3.6L12 15.4 9 13.6z"/>', eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', off: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM4 4l16 16"/>', del: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>', x: '<path d="m6 6 12 12M18 6 6 18"/>', play: '<path d="M7 4v16l13-8z"/>', stop: '<path d="M6 6h12v12H6z"/>', eq: '<path d="M3 19C7 19 7 8 13 8h8M13 3.500h8"/>', pause: '<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>', chev: '<path d="m8 5 8 7-8 7"/>',
   select: '<path d="m6 4 12 8-6 1.500L9 19z"/>', wall: '<path d="M4 20 20 4M7.500 20.500l13-13M3.500 16.500l13-13"/>', room: '<path d="M4 5h16v14H4z"/>', door: '<path d="M4 20h16M6 20V4l9 3v13"/>', window: '<path d="M4 5h16v14H4zM12 5v14M4 12h16"/>', opening: '<path d="M3 12h5m8 0h5M8 8v8m8-8v8"/>', dim: '<path d="M4 8v8m16-8v8M4 12h16m-13-3-3 3 3 3m10-6 3 3-3 3"/>', add: '<path d="M12 5v14M5 12h14"/>', slice: '<path d="M5 8l7-4 7 4v8l-7 4-7-4zM5 12l7 4 7-4"/>', zones: '<path d="M12 3c3 4 5 6 5 9a5 5 0 0 1-10 0c0-3 2-5 5-9zM4 21h16"/>', cloud: '<path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.500 4.300 4.300 0 0 0 7 18z"/>', trails: '<path d="M3 9h11a3 3 0 1 0-3-3M3 14h15a3 3 0 1 1-3 3M3 19h7"/>', fit: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>', face: '<path d="m12 3 8 4.500v9L12 21l-8-4.500v-9zM12 12l8-4.500M12 12v9M12 12 4 7.500"/>' };
 const svg = p => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`; return t.content.firstChild; };
 function h(tag, p = {}, ...ch) {
@@ -30,7 +31,7 @@ const clone = o => JSON.parse(JSON.stringify(o)), r3 = v => Math.round(v * 1000)
 // ------------------------------------------------------------------ state
 let scene, A, maps = {}, C, cut = false, sel = { ids: [], face: null }, mode = 'model', sub = 'plan', rtab = 'props', surfMode = false, undo = [], redo = [], preview = null, running = false, req = 0, hist, pend = null, sig = '', seeking = false;
 let sim = { mesh: null, data: null, rep: null, sig: null, probes: [], C: null };
-const open = { Calculation: true, Mesh: true, Rooms: true, Project: false, Model: true, Solver: true, Environment: true, 'Displayed field': true, Slices: true, 'Hot and cold zones': true, Cloud: true, 'Air flow': true, Checks: true, Curves: true, 'Power balance': true, 'Air leaks': true, 'Between levels': true }, openT = new Set(['house', 'walls', 'rooms', 'objects']);
+const open = { 'Augmented reality': true, Calculation: true, Mesh: true, Rooms: true, Project: false, Model: true, Solver: true, Environment: true, 'Displayed field': true, Slices: true, 'Hot and cold zones': true, Cloud: true, 'Air flow': true, Checks: true, Curves: true, 'Power balance': true, 'Air leaks': true, 'Between levels': true }, openT = new Set(['house', 'walls', 'rooms', 'objects']);
 const opSize = Object.fromEntries(Object.entries(OPENINGS).map(([k, o]) => [k, { w: o.w, h: o.h, sill: o.sill }]));
 const resetHist = () => { hist = { x: [], air: [], in: [], out: [], st: [], p: {} }; };
 const snap = () => JSON.stringify(scene); let lastSnap = '';
@@ -152,7 +153,7 @@ const componentItem = c => ({ n: c.name, k: 'solid', s: c.size, object: q => { c
 
 // ------------------------------------------------------------------ engine
 // Files of two releases mixed by a browser cache: empty the caches, download everything again, reload once.
-const BUILD = 9; let sane = false;
+const BUILD = 11; let sane = false;
 async function repair() {
   const K = 'thermaison-repair'; try { if (sessionStorage.getItem(K) === String(BUILD)) { toast('The app is only partly updated. Close it, wait ten minutes and open it again.'); return; } sessionStorage.setItem(K, String(BUILD)); } catch (e) { return; }
   toast('Finishing the update…'); try {
@@ -173,7 +174,7 @@ function onMsg(m) {
   else if (m.type === 'swap') { sim.mesh = m.mesh; sim.data = null; syncMesh(true); }
   else if (m.type === 'settled') { running = seeking = view.running = false; transport(); rtab = 'monitor'; renderRhead(); if (innerWidth >= 1100) openPanel('right', true); renderMonitor(true); const r = sim.rep; toast(m.ok ? `Equilibrium found${Number.isFinite(r.Tair) ? `: mean air ${fT(r.Tair)}` : ''}. Press Run to carry on in real time from here.` : 'The air keeps fluctuating: this is the best average found. Details in the Monitor.'); }
   else if (m.type === 'never') { running = seeking = view.running = false; transport(); toast(`No equilibrium exists: ${num(Math.abs(m.W), 0)} W go in and no heat can leave. Add outdoor conditions or a fixed temperature.`); }
-  else if (m.type === 'snapshot') { const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.state); } }
+  else if (m.type === 'snapshot') { const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m); } }
   else if (m.type === 'restored') { if (!m.ok) { sim.sig = null; resetHist(); toast('Project opened, but its results could not be loaded: press Run to compute them again.'); return; } rtab = 'monitor'; renderRhead(); renderMonitor(true); renderLeft(); const r = sim.rep; toast(`Project and results opened${r && Number.isFinite(r.Tair) ? `: mean air ${fT(r.Tair)}` : ''}. ${m.eq ? 'Equilibrium state.' : `After ${duration(r ? r.tTh : 0)} simulated.`} Press Run to carry on.`); }
   else if (m.type === 'note') toast(m.text);
   else if (m.type === 'frame') { engine.send({ type: 'received' }); if (!sim.sig || !sim.mesh) return; const first = !sim.rep; sim.data = m.data; sim.rep = m.report; sim.ids = m.ids; sim.probes = m.probes; view.umax = m.report.umax; if (view.m === sim.mesh && view.m) view.setData(m.data); record(); transport(); renderMonitor(); if (first && mode === 'results') renderLeft(); }
@@ -449,7 +450,7 @@ function panelSim() {
 function panelResults() {
   const o = view.opt, set = (k, v) => { o[k] = v; view.applyOpt(); }, rg = (v, f, a = 0, b = 1, st = 0.005) => h('input', { type: 'range', min: a, max: b, step: st, value: v, oninput: e => f(+e.target.value) }), F = FIELDS[o.field], M = sim.C || C;
   const slice = d => { const L = M.domain[d], at = v => fL(M.origin[d] + v * L), lab = h('span', { className: 'muted' }, at(o.pos[d])); return h('div', {}, h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, tick(['Slice across X', 'Slice across Y', 'Horizontal slice'][d], o.slices[d], v => { o.slices[d] = v; view.applyOpt(); view.upload(); toolbar(); }), lab), rg(o.pos[d], v => { o.pos[d] = v; lab.textContent = at(v); view.applyOpt(); })); };
-  return [head('Results', 'left'), !sim.rep ? h('p', { className: 'hint', style: 'padding-top:12px' }, 'Press Run to see the air move.') : null,
+  return [head('Results', 'left'), !sim.rep ? h('p', { className: 'hint', style: 'padding-top:12px' }, 'Press Run to see the air move.') : null, arSection(),
     sect('Displayed field', field('Quantity', (() => { const s = h('select', { onchange: e => { o.auto = true; o.zMode = 'share'; view.setField(e.target.value); renderLeft(); } }, Object.entries(FIELDS).map(([k, f]) => h('option', { value: k }, f.name))); s.value = o.field; return s; })(), true), field('Colours', (() => { const s = h('select', { onchange: e => { o.map = e.target.value; view.applyOpt(); scaleCss(); } }, Object.entries(MAPS).map(([k, f]) => h('option', { value: k }, f.name))); s.value = o.map || F.map; return s; })()), tick('Automatic scale', o.auto, v => { o.auto = v; if (!v) [o.lo, o.hi] = view.range.map(q => fieldFrom(F, +fieldTo(F, q).toFixed(F.digits))); view.upload(); renderLeft(); }),
       !o.auto ? h('div', { className: 'row' }, ['lo', 'hi'].map(k => h('div', { className: 'u' }, h('input', { type: 'text', inputMode: 'decimal', value: String(+fieldTo(F, o[k]).toFixed(3)), 'aria-label': k === 'lo' ? 'Minimum' : 'Maximum', onchange: e => { const v = parse(F.q || null, e.target.value); if (Number.isFinite(v)) { o[k] = v; view.upload(); } } }), h('span', {}, fieldUnit(F))))) : null),
     sect('Slices', slice(0), slice(1), slice(2), multi() ? h('div', { className: 'row', style: 'flex-wrap:wrap' }, [...scene.levels].reverse().map(l => btn(l.name, () => { o.slices[2] = true; o.pos[2] = Math.min(1, Math.max(0, (l.z + 1.2 - M.origin[2]) / M.domain[2])); view.applyOpt(); view.upload(); toolbar(); renderLeft(); }, 's'))) : null, field('Opacity', rg(o.opacity, v => set('opacity', v), 0.1, 1)), tick('Smooth between cells', o.smooth, v => set('smooth', v)), tick('Show the mesh', o.mesh, v => set('mesh', v))),
@@ -469,14 +470,41 @@ let cT, cP, lastR = 0;
 function buildMonitor() { const a = h('div'), b = h('div'); $('#monitor').replaceChildren(h('div', { className: 'regime', id: 'regime' }), sect('Rooms', h('div', { id: 'roomT' })), sect('Checks', h('div', { id: 'checks' })), sect('Curves', a, b), sect('Power balance', h('div', { id: 'balance' })), sect('Between levels', h('div', { id: 'wells' }, hint1('Run the simulation to read the exchanges through the stairs.'))), sect('Air leaks', h('div', { id: 'leaks' }, hint1('Run the simulation to read the flows.')))); cT = new Chart(a, 'Temperatures', '°C'); cP = new Chart(b, 'Powers', 'W'); }
 // Mean air temperature of each room, from the displayed field
 let rcMesh = null, rcCell = null, rcList = null;
-function renderRooms() {
-  const box = $('#roomT'); if (!box || !open.Rooms) return; const m = sim.mesh, d = sim.data; if (!house() || !m || !d || !sim.C) { box.replaceChildren(hint1(house() ? 'Run the simulation to read the mean temperature of each room.' : 'Rooms come from the floor plan.')); return; }
+const roomMeans = d => rcCell.map(([p, w]) => { let s = 0, v = 0; for (let i = 0; i < p.length; i++) { s += d[5 * p[i]] * w[i]; v += w[i]; } return v ? s / v : NaN; });
+// Cells of each room, on the given mesh
+function roomIndex(m) {
   if (rcMesh !== m || rcList.sig !== sig) {
     rcMesh = m; rcList = []; rcList.sig = sig; rcCell = []; const O = m.origin, [nx, ny, nz] = m.n, c = m.f.map(f => Array.from({ length: f.length - 1 }, (_, i) => (f[i] + f[i + 1]) / 2));
     for (const l of scene.levels) for (const r of maps[l.id].rooms) { const e = l.plan.rooms.find(q => q.id === r.id); if (!e) continue; const p = [], w = [], kz = c[2].map((z, k) => [z + O[2], k]).filter(([z]) => z > l.z && z < l.z + l.plan.height).map(q => q[1]); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (inPoly(r.axis, c[0][i] + O[0], c[1][j] + O[1])) for (const k of kz) { const q = i + nx * (j + ny * k); if (m.owner[q] === -1) { p.push(q); w.push((m.f[0][i + 1] - m.f[0][i]) * (m.f[1][j + 1] - m.f[1][j]) * (m.f[2][k + 1] - m.f[2][k])); } } rcList.push({ name: e.name, lv: l.name }); rcCell.push([p, w]); }
   }
-  const T = rcCell.map(([p, w]) => { let s = 0, v = 0; for (let i = 0; i < p.length; i++) { s += d[5 * p[i]] * w[i]; v += w[i]; } return v ? s / v : NaN; });
+}
+function renderRooms() {
+  const box = $('#roomT'); if (!box || !open.Rooms) return; const m = sim.mesh, d = sim.data; if (!house() || !m || !d || !sim.C) { box.replaceChildren(hint1(house() ? 'Run the simulation to read the mean temperature of each room.' : 'Rooms come from the floor plan.')); return; }
+  roomIndex(m);
+  const T = roomMeans(d);
   box.replaceChildren(rcList.length ? h('table', {}, rcList.map((r, i) => h('tr', {}, h('td', {}, multi() ? `${r.name} (${r.lv})` : r.name), h('td', {}, Number.isFinite(T[i]) ? fT(T[i]) : '–')))) : hint1('No closed room in this plan.'));
+}
+// Name of a compiled element, with its level when there are several
+function labeller() { const nm = new Map(sim.C.objects.map(o => [o.id, o])); return id => { const o = nm.get(id); if (!o) return '?'; const l = multi() && !['slab', 'roof'].includes(o.src) && scene.levels.find(q => q.id === o.lv); return l ? `${o.name} (${l.name})` : o.name; }; }
+// Power of each source and exchange with outdoors of each element, by name (W)
+function balanceLists(r) {
+  const n = sim.ids.length, add = (M, k, w) => M.set(k, (M.get(k) || 0) + w), src = new Map(), los = new Map(), label = labeller();
+  r.pow.forEach((w, i) => add(src, i < n ? label(sim.ids[i]) : i === n + 6 ? 'Outdoors' : house() ? (i === n + 4 ? 'Ground' : 'Outdoors') : 'Side ' + Object.values(SIDES)[i - n], w)); (r.loss || []).forEach((w, i) => add(los, i < n ? label(sim.ids[i]) : 'Other', w)); return { src, los };
+}
+// Part of a project file meant for other tools: grid, fields at cell centres, named balances. SI units, degrees Celsius.
+async function exportBlock(st, g) {
+  const N = st.N, [nx, ny, nz] = st.n, F = g.fields, pick = k => { const a = new Float32Array(N); for (let q = 0; q < N; q++) a[q] = F[5 * q + k]; return a; }, type = new Uint8Array(N);
+  for (let q = 0; q < N; q++) type[q] = g.owner[q] === -1 ? 0 : g.owner[q] === -2 ? 2 : 1;
+  const r = { ...st.rep, ...(st.end || {}) }, list = M => [...M].filter(q => Math.abs(q[1]) > 0.05).map(([name, W]) => ({ name, W: +W.toFixed(2) })), { src, los } = balanceLists(r), pk = await Promise.all([0, 1, 2, 3, 4].map(k => pack(pick(k))));
+  let rooms = []; if (house() && sim.mesh && sim.mesh.N === N) { roomIndex(sim.mesh); const T = roomMeans(F); rooms = rcList.map((q, i) => ({ name: q.name, level: q.lv, T: Number.isFinite(T[i]) ? +T[i].toFixed(3) : null })); }
+  const byId = new Map(scene.objects.map(o => [o.id, o]));
+  return { format: 1, units: { length: 'm', temperature: 'degC', velocity: 'm/s', pressure: 'Pa', power: 'W' },
+    grid: { n: [nx, ny, nz], x: Array.from(g.f[0], v => +(v + g.origin[0]).toFixed(6)), y: Array.from(g.f[1], v => +(v + g.origin[1]).toFixed(6)), z: Array.from(g.f[2], v => +(v + g.origin[2]).toFixed(6)), order: 'index = i + nx * (j + ny * k)' },
+    cells: { type: await pack(type), T: pk[0], vx: pk[1], vy: pk[2], vz: pk[3], p: pk[4] },
+    time: { simulated: r.tTh || 0, equilibrium: !!(st.end && st.end.eq), settled: !!(st.end && st.end.eq && st.end.eq.settled) },
+    summary: { airMean: Number.isFinite(r.Tair) ? +r.Tair.toFixed(3) : null, solidMean: Number.isFinite(r.Tsol) ? +r.Tsol.toFixed(3) : null, Tmin: +r.Tmin.toFixed(3), Tmax: +r.Tmax.toFixed(3), speedMax: +(r.umax || 0).toFixed(4), heating: +r.pow.reduce((t, w) => t + Math.max(0, w), 0).toFixed(2), net: +(r.net || 0).toFixed(2), stored: +(r.stored || 0).toFixed(2) },
+    sources: list(src), outdoorExchange: list(los), rooms,
+    probes: (g.probes || []).filter(q => byId.has(q.id)).map(q => ({ name: byId.get(q.id).name, pos: world(byId.get(q.id)).pos.map(v => +v.toFixed(4)), T: +q.T.toFixed(3), speed: +q.v.toFixed(4) })) };
 }
 function renderMonitor(force) {
   document.querySelectorAll('[data-probe]').forEach(e => { const p = (sim.probes || []).find(x => x.id === e.dataset.probe); e.textContent = p ? fT(p.T) : '–'; });
@@ -484,9 +512,9 @@ function renderMonitor(force) {
   const K = checks(); $('#checks').replaceChildren(...(K.length ? K.map(c => h('div', { className: 'chk' }, stIcon(c.s), h('b', {}, c.n), h('span', { className: 'v' }, c.v), h('small', {}, c.d))) : [hint1('CFL, mass, power and energy are checked at every step.')]));
   renderRooms();
   if (open.Curves) { const cv = a => U.temp === 'C' ? a : a.map(Q.temp.to); cT.setUnit(Q.temp.unit()); const R7 = scene.objects.filter(o => o.kind === 'probe' && hist.p[o.id]).slice(0, 7); cT.set(hist.x, [{ name: r && !Number.isFinite(r.Tair) ? 'Mean of solids' : 'Mean air', values: cv(hist.air), i: 0 }, ...R7.map((o, i) => ({ name: o.name, values: cv(hist.p[o.id]), i: i + 1 }))]); cP.set(hist.x, [{ name: 'Gains', values: hist.in, i: 1 }, { name: 'Losses', values: hist.out, i: 0 }, { name: 'Stored', values: hist.st, i: 6 }]); }
+  const label = sim.C ? labeller() : null;
   if (r && r.pow.length && sim.C) {
-    const n = sim.ids.length, nm = new Map(sim.C.objects.map(o => [o.id, o])), add = (M, k, w) => M.set(k, (M.get(k) || 0) + w), src = new Map(), los = new Map(), w1 = w => (w > 0 ? '+' : '−') + num(Math.abs(w), 1) + ' W', label = id => { const o = nm.get(id); if (!o) return '?'; const l = multi() && !['slab', 'roof'].includes(o.src) && scene.levels.find(q => q.id === o.lv); return l ? `${o.name} (${l.name})` : o.name; };
-    r.pow.forEach((w, i) => add(src, i < n ? label(sim.ids[i]) : i === n + 6 ? 'Outdoors' : house() ? (i === n + 4 ? 'Ground' : 'Outdoors') : 'Side ' + Object.values(SIDES)[i - n], w)); r.loss.forEach((w, i) => add(los, i < n ? label(sim.ids[i]) : 'Other', w)); const rows = M => [...M].filter(q => Math.abs(q[1]) > 0.05).sort((a, b) => b[1] - a[1]).map(q => h('tr', {}, h('td', {}, q[0]), h('td', {}, w1(q[1])))), lr = [...los].filter(q => Math.abs(q[1]) > 0.5).sort((a, b) => a[1] - b[1]).slice(0, 14);
+    const { src, los } = balanceLists(r), w1 = w => (w > 0 ? '+' : '−') + num(Math.abs(w), 1) + ' W'; const rows = M => [...M].filter(q => Math.abs(q[1]) > 0.05).sort((a, b) => b[1] - a[1]).map(q => h('tr', {}, h('td', {}, q[0]), h('td', {}, w1(q[1])))), lr = [...los].filter(q => Math.abs(q[1]) > 0.5).sort((a, b) => a[1] - b[1]).slice(0, 14);
     $('#balance').replaceChildren(h('table', {}, rows(src), h('tr', { className: 'sum' }, h('td', {}, 'Total received'), h('td', {}, num(r.net, 1) + ' W')), h('tr', {}, h('td', {}, 'Stored (air and solids)'), h('td', {}, num(r.stored, 1) + ' W'))), hint1('The last two lines must be equal.'), ...(house() && lr.length ? [h4('Exchange with outdoors, by element'), h('table', {}, lr.map(q => h('tr', {}, h('td', {}, q[0]), h('td', {}, w1(q[1])))))] : []));
     const ws = r.wells || []; $('#wells').replaceChildren(...(ws.length ? [h('table', {}, ws.flatMap(w => [h('tr', { className: 'sum' }, h('td', {}, label(sim.ids[w.own])), h('td', {}, '')), h('tr', {}, h('td', {}, 'Air going up'), h('td', {}, show('flow', w.up))), h('tr', {}, h('td', {}, 'Air coming down'), h('td', {}, show('flow', w.down))), h('tr', {}, h('td', {}, w.heat >= 0 ? 'Heat carried up' : 'Heat carried down'), h('td', {}, num(Math.abs(w.heat), 0) + ' W'))])), hint1('In a closed house both flows are equal: warm air climbs on one side while cooler air comes down on the other.')] : [hint1('No connected stairs or floor opening in this model.')]));
     const K = (r.leaks || []).filter(l => !l.inner), G = new Map(); for (const l of K) { const k = label(sim.ids[l.own]), g = G.get(k) || { in: 0, out: 0 }; g.in += l.in; g.out += l.out; G.set(k, g); } const ti = K.reduce((a, l) => a + l.in, 0), big = [...G].sort((a, b) => b[1].in + b[1].out - a[1].in - a[1].out).slice(0, 14); // biggest leaks first
@@ -506,9 +534,35 @@ function toolbar() {
 }
 // One-click display modes of the Results module
 let lastSlices = [false, true, false];
+// ------------------------------------------------------------------ augmented reality
+let arOK = null, arView = null;
+arSupported().then(v => { arOK = v; if (mode === 'results') { renderLeft(); toolbar(); } });
+// Rooms of every level, with what the AR view needs: inner outline, walls and openings of the level (plan coordinates)
+function arRooms() {
+  const out = [];
+  for (const l of scene.levels) { const P = l.plan, M = maps[l.id]; if (!M) continue;
+    const walls = P.walls.map(w => { const g = geo(P, w); return { id: w.id, a: [g.a.x, g.a.y], b: [g.b.x, g.b.y], t: w.t, g }; });
+    for (const r of M.rooms) { const e = P.rooms.find(q => q.id === r.id); if (!e || r.clear.length < 3) continue; const on = new Set(r.walls);
+      const openings = P.openings.filter(o => on.has(o.wall)).map(o => { const w = walls.find(q => q.id === o.wall), g = w.g, s = (r.c[0] - g.a.x) * g.nx + (r.c[1] - g.a.y) * g.ny > 0 ? 1 : -1, d = s * w.t / 2, at = v => { const p = g.at(v); return [p[0] + g.nx * d, p[1] + g.ny * d]; }; return { type: o.type, a: at(o.s - o.w / 2), b: at(o.s + o.w / 2) }; });
+      out.push({ id: r.id, name: e.name, level: l.name, lz: l.z, H: P.height, clear: r.clear, area: r.area, walls: walls.map(({ a, b, t }) => ({ a, b, t })), openings, lv: l.id }); } }
+  return out;
+}
+// Colour range: temperatures of the air, without the extremes
+function arRange() { const d = sim.data, o = sim.mesh.owner, T = []; for (let q = 0; q < o.length; q++) if (o[q] === -1) T.push(d[5 * q]); T.sort((a, b) => a - b); if (!T.length) return [15, 30]; const lo = T[Math.floor(0.02 * (T.length - 1))], hi = T[Math.floor(0.98 * (T.length - 1))]; return hi - lo < 0.5 ? [lo - 0.5, hi + 0.5] : [lo, hi]; }
+async function startAR() {
+  if (arView) return; if (!sim.data || !sim.mesh) { toast('Run the simulation or open a project with results first.'); return; }
+  const rooms = arRooms(); if (!rooms.length) { toast('Augmented reality needs at least one closed room in the plan.'); return; }
+  const pick = rooms.find(r => sel.ids.includes(r.id)) || rooms.filter(r => r.lv === scene.level).sort((a, b) => b.area - a.area)[0] || rooms[0];
+  arView = new ARView({ rooms, room: pick.id, results: () => ({ mesh: sim.mesh, data: sim.data }), map: view.opt.map || 'thermal', range: arRange, units: { T: v => fT(v) }, onExit: () => { arView = null; view.off = false; view.dirty = true; } });
+  view.off = true; try { await arView.start(); } catch (e) { arView = null; view.off = false; view.dirty = true; toast(`The camera view could not start${e && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.`); }
+}
+function arSection() {
+  const why = !window.isSecureContext || location.protocol === 'file:' ? 'Open the app from its web address (your GitHub Pages site) in Chrome on an Android phone: augmented reality does not work from a downloaded file.' : 'Needs Chrome on an Android phone with Google Play Services for AR.';
+  return sect('Augmented reality', arOK ? [hint1('See the results over the camera of your phone: stand in a room, mark two to four of its floor corners, then watch the warm and cool air move around you.'), sim.data && house() ? btn('View in augmented reality', startAR, 'p') : hint1(house() ? 'Run the simulation first.' : 'Needs a house drawn with the plan.')] : hint1(arOK === null ? 'Checking whether this device supports augmented reality…' : why));
+}
 function quick() {
   const o = view.opt, b = (ic, t, on, f) => h('button', { 'aria-pressed': String(!!on), title: t, 'aria-label': t, onclick: () => { f(); view.applyOpt(); view.upload(); toolbar(); renderLeft(); } }, svg(IC[ic]), h('span', {}, t));
-  return [b('slice', 'Slices', o.slices.some(Boolean), () => { if (o.slices.some(Boolean)) { lastSlices = [...o.slices]; o.slices = [false, false, false]; } else o.slices = [...lastSlices]; }), b('zones', 'Zones', o.zones, () => { o.zones = !o.zones; }), b('cloud', 'Cloud', o.cloud, () => { o.cloud = !o.cloud; }), b('trails', 'Trails', o.part, () => { o.part = !o.part; })];
+  return [b('slice', 'Slices', o.slices.some(Boolean), () => { if (o.slices.some(Boolean)) { lastSlices = [...o.slices]; o.slices = [false, false, false]; } else o.slices = [...lastSlices]; }), b('zones', 'Zones', o.zones, () => { o.zones = !o.zones; }), b('cloud', 'Cloud', o.cloud, () => { o.cloud = !o.cloud; }), b('trails', 'Trails', o.part, () => { o.part = !o.part; }), ...(arOK && sim.data && house() ? [h('button', { title: 'View in augmented reality', 'aria-label': 'View in augmented reality', onclick: startAR }, svg(IC.ar), h('span', {}, 'AR'))] : [])];
 }
 function zoneLegend(Z) {
   const e = $('#zones'); e.hidden = !Z || mode !== 'results'; if (e.hidden) return; const F = FIELDS[view.opt.field], v = x => `${num(fieldTo(F, x), F.digits)} ${fieldUnit(F)}`;
@@ -570,7 +624,7 @@ async function save() {
   const doc = { ...scene, display: display() }; let note = 'Project saved. There are no results to save yet.';
   if (sim.rep && sim.sig) { // curves are cut at the saved state: the run may go on while saving
     if (sim.sig !== sig) note = 'Project saved without results: the model has changed since the last calculation. Press Update, then save again.';
-    else { const st = await snapshot(); if (st) { const n = hist.x.filter(x => x <= st.tTh + 1e-6).length, cut = a => a.slice(0, n), H = { x: cut(hist.x), air: cut(hist.air), in: cut(hist.in), out: cut(hist.out), st: cut(hist.st), p: Object.fromEntries(Object.entries(hist.p).map(([k, v]) => [k, cut(v)])) }; doc.results = { format: 1, saved: new Date().toISOString(), sig: fingerprint(sig), N: st.N, hist: H, state: await encodeState(st) }; note = 'Project and results saved'; } else note = 'Project saved without results: wait until the search works on the chosen mesh (step 2).'; }
+    else { const r = await snapshot(), st = r && r.state; if (st) { const n = hist.x.filter(x => x <= st.tTh + 1e-6).length, cut = a => a.slice(0, n), H = { x: cut(hist.x), air: cut(hist.air), in: cut(hist.in), out: cut(hist.out), st: cut(hist.st), p: Object.fromEntries(Object.entries(hist.p).map(([k, v]) => [k, cut(v)])) }; doc.results = { format: 1, saved: new Date().toISOString(), app: BUILD, sig: fingerprint(sig), N: st.N, hist: H, state: await encodeState(st), export: await exportBlock(st, r.grid) }; note = 'Project and results saved'; } else note = 'Project saved without results: wait until the search works on the chosen mesh (step 2).'; }
   }
   const text = JSON.stringify(doc); download(fname() + '.json', text, 'application/json'); toast(doc.results ? `${note} (${size(text.length)}).` : note);
 }
@@ -607,7 +661,7 @@ addEventListener('keydown', e => {
   const s = e.shiftKey ? 0.01 : 0.05, A4 = { arrowleft: [-s, 0, 0], arrowright: [s, 0, 0], arrowup: [0, s, 0], arrowdown: [0, -s, 0], pageup: [0, 0, s], pagedown: [0, 0, -s] }[k]; if (A4 && sel.ids.length) { e.preventDefault(); nudge(...A4); return; }
   if (sub === 'plan') { if (/^[\d.]$/.test(k) && plan.tool === 'wall' && plan.pts.length) { const i = $('#len input'); if (i) { e.preventDefault(); i.focus(); i.value = k; } return; } const t = TOOLS.find(q => q[2].toLowerCase() === k); if (t) tool(t[0]); }
 });
-window.__app = { view, plan, get sim() { return sim; }, get scene() { return scene; }, get A() { return A; }, get C() { return C; }, get sel() { return sel; }, setScene, PRESETS, TEMPLATES, start, stop, setMode, setSub, select, tool, get preview() { return preview; }, get hist() { return hist; }, save, commit };
+window.__app = { view, plan, get sim() { return sim; }, get scene() { return scene; }, get A() { return A; }, get C() { return C; }, get sel() { return sel; }, setScene, PRESETS, TEMPLATES, start, stop, setMode, setSub, select, tool, get preview() { return preview; }, get hist() { return hist; }, get arView() { return arView; }, save, commit };
 
 // Installable app (only in the deployed version)
 if (document.querySelector('link[rel=manifest]')) {
