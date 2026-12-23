@@ -3,7 +3,8 @@
 // then air trails coloured by temperature, a temperature slice and the outline of the room are drawn over the camera.
 import * as THREE from '../vendor/three.js';
 import { inPoly } from './mesher.js';
-import { table } from './colormap.js';
+import { table, FIELDS, MAPS, fieldUnit, fieldTo } from './colormap.js';
+import { zoneMesh, quantile, zoneSurface } from './zones.js';
 
 export async function arSupported() {
   try { return !!(window.isSecureContext && navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); } catch (e) { return false; }
@@ -115,7 +116,8 @@ function look(o, fT) {
 }
 const FACE = { supply: AIR, extract: OUT, leak: '#9aa7b0' };
 const ring = (r, color) => { const g = new THREE.RingGeometry(r * 0.72, r, 40).rotateX(-Math.PI / 2); return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthTest: false })); };
-const h = (tag, attr = {}, ...kids) => { const e = Object.assign(document.createElement(tag), attr); e.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); return e; };
+// aria-* and role must be attributes, the rest are properties
+const h = (tag, attr = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attr)) k.includes('-') || k === 'role' ? e.setAttribute(k, v) : e[k] = v; e.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); return e; };
 
 // ---------------------------------------------------------------- session
 // api: { rooms: [{ id, name, level, lz, H, clear: [[x, y]], walls: [{ a, b, t }], openings: [{ a, b, type }] }], room, results: () => ({ mesh, data, umax }), map, range: () => [lo, hi], units: { T: v => text }, onExit }
@@ -130,7 +132,7 @@ export class ARView {
     const R = this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: false }); R.setPixelRatio(1); R.xr.enabled = true; R.xr.setReferenceSpaceType('local'); R.setClearColor(0x000000, 0);
     this.scene = new THREE.Scene(); this.camera = new THREE.PerspectiveCamera(); this.model = new THREE.Group(); this.model.matrixAutoUpdate = false; this.model.visible = false; this.scene.add(this.model);
     this.reticle = ring(0.06, '#ffffff'); this.reticle.matrixAutoUpdate = false; this.reticle.visible = false; this.scene.add(this.reticle); this.marks = new THREE.Group(); this.scene.add(this.marks);
-    this.opt = { flow: true, slice: false, outline: true, elements: true, height: 1.1, speed: 3 }; this.state = 'calib'; this.points = []; this.target = 0; this.fit = null; this.clock = 0; this.sliceAt = -1; this.hidden = false; this.hid = []; this.fy = null; this.cam = null;
+    this.opt = { flow: true, slice: false, cloud: false, zones: false, outline: true, elements: true, height: 1.1, speed: 3, field: A.field && FIELDS[A.field] ? A.field : 'T', share: A.share || 10 }; this.state = 'calib'; this.points = []; this.target = 0; this.fit = null; this.clock = 0; this.sliceAt = -1; this.hidden = false; this.hid = []; this.fy = null; this.cam = null;
     this.guide = new THREE.Group(); this.scene.add(this.guide);
     await R.xr.setSession(session); const viewer = await session.requestReferenceSpace('viewer'); this.hits = await session.requestHitTestSource({ space: viewer });
     session.addEventListener('end', () => this.cleanup());
@@ -223,7 +225,10 @@ export class ARView {
     const W = box[2] - box[0], D = box[3] - box[1], res2 = 0.04, tw = Math.max(2, Math.min(256, Math.ceil(W / res2))), th = Math.max(2, Math.min(256, Math.ceil(D / res2)));
     this.sTex = new THREE.DataTexture(new Uint8Array(tw * th * 4), tw, th); this.sTex.magFilter = this.sTex.minFilter = THREE.LinearFilter; this.sTex.colorSpace = THREE.SRGBColorSpace;
     this.slice = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshBasicMaterial({ map: this.sTex, transparent: true, side: THREE.DoubleSide, depthWrite: false })); this.slice.position.set(box[0] + W / 2, box[1] + D / 2, r.lz + this.opt.height); this.model.add(this.slice); this.sliceAt = -1;
-    this.lut = table(this.api.map || 'thermal'); this.apply();
+    this.reg = this.region(); this.scale(); this.cloud = this.makeCloud(); this.model.add(this.cloud);
+    this.zones = new THREE.Group(); this.zones.position.set(...res.mesh.origin); this.zoneMeshes = [0, 1].map(() => { const q = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })); q.frustumCulled = false; q.renderOrder = 4; this.zones.add(q); return q; }); this.model.add(this.zones); this.zm = null;
+    if (!this.lights) { this.lights = new THREE.HemisphereLight('#ffffff', '#8a8f95', 2.2); this.scene.add(this.lights); }
+    this.apply();
   }
   // Walls, doors, windows and objects of the level, from the scene the results were computed on (absolute coordinates)
   elements() {
@@ -251,6 +256,40 @@ export class ARView {
     const F = this.field, K = this.K; let x = 0, y = 0, z = 0; if (this.seeds.length) { const q = this.seeds[Math.floor(Math.random() * this.seeds.length)], [nx, ny] = F.n, a = q % nx, b = Math.floor(q / nx) % ny, c = Math.floor(q / (nx * ny)), j = (d, k) => F.F[d][k] + Math.random() * (F.F[d][k + 1] - F.F[d][k]); x = j(0, a); y = j(1, b); z = j(2, c); }
     for (let k = 0; k < K; k++) { const a = 3 * (i * K + k); this.P[a] = x; this.P[a + 1] = y; this.P[a + 2] = z; } this.life[i] = 3 + 6 * Math.random() - 5 * age;
   }
+  // Value of the displayed field at a point (temperature and velocity interpolated, pressure of the cell)
+  value(x, y, z, v) {
+    const F = this.field, f = this.opt.field; if (f === 'T') return F.get(x, y, z, 0, v) ? v[0] : NaN; if (f === 'P') { const q = F.cell(x, y, z); return F.air(q) ? F.data[5 * q + 4] : NaN; }
+    if (!F.get(x, y, z, 1, v)) return NaN; return f === 'W' ? v[2] : Math.hypot(v[0], v[1], v[2]);
+  }
+  // Air cells around the room (its level, its box and 1 m around): where the range, the cloud and the zones are computed
+  region() {
+    const F = this.field, r = this.room, b = this.box, [nx, ny, nz] = F.n, out = []; for (let k = 0; k < nz; k++) { const z = F.C[2][k]; if (z <= r.lz || z >= r.lz + r.H) continue; for (let j = 0; j < ny; j++) { const y = F.C[1][j]; if (y < b[1] - 1 || y > b[3] + 1) continue; for (let i = 0; i < nx; i++) { const x = F.C[0][i]; if (x < b[0] - 1 || x > b[2] + 1) continue; const q = i + nx * (j + ny * k); if (F.air(q)) out.push(q); } } }
+    return out;
+  }
+  // Colour scale of the displayed field over that region, without the extremes
+  scale() {
+    const K = FIELDS[this.opt.field], d = this.field.data, v = this.reg.map(q => K.get(d, 5 * q)).sort((a, b) => a - b); let lo = v.length ? v[Math.floor(0.02 * (v.length - 1))] : 0, hi = v.length ? v[Math.floor(0.98 * (v.length - 1))] : 1;
+    if (K.sym) { const m = Math.max(Math.abs(lo), Math.abs(hi), 0.01); lo = -m; hi = m; } const min = this.opt.field === 'T' ? 0.5 : 0.01; if (hi - lo < min) { const c = (lo + hi) / 2; lo = c - min / 2; hi = c + min / 2; }
+    this.range = [lo, hi]; this.lut = table(this.opt.field === 'T' ? this.api.map || 'thermal' : K.map);
+  }
+  // Cloud: one soft point per air cell, more visible towards the ends of the scale
+  makeCloud() {
+    const F = this.field, R = this.reg, n = R.length, g = new THREE.BufferGeometry(), pos = new Float32Array(3 * n), [nx, ny] = F.n; let size = 0;
+    R.forEach((q, k) => { const i = q % nx, j = Math.floor(q / nx) % ny, l = Math.floor(q / (nx * ny)); pos[3 * k] = F.C[0][i]; pos[3 * k + 1] = F.C[1][j]; pos[3 * k + 2] = F.C[2][l]; size += Math.cbrt((F.F[0][i + 1] - F.F[0][i]) * (F.F[1][j + 1] - F.F[1][j]) * (F.F[2][l + 1] - F.F[2][l])); });
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('rgba', new THREE.BufferAttribute(new Uint8Array(4 * n), 4, true));
+    const m = new THREE.Points(g, new THREE.ShaderMaterial({ vertexShader: POINT_V, fragmentShader: POINT_F, uniforms: { size: { value: 1.1 * size / Math.max(1, n) }, uH: { value: 600 } }, transparent: true, depthWrite: false })); m.frustumCulled = false; m.renderOrder = 3; return m;
+  }
+  paintCloud() {
+    const R = this.reg, d = this.field.data, K = FIELDS[this.opt.field], c = this.cloud.geometry.attributes.rgba, a = c.array, [lo, hi] = this.range;
+    R.forEach((q, k) => { const v = K.get(d, 5 * q), x = Math.min(1, Math.max(0, (v - lo) / (hi - lo))), e = Math.pow(Math.abs(x - 0.5) * 2, 2.2); this.colour(v, a, 4 * k); a[4 * k + 3] = Math.round(200 * e); }); c.needsUpdate = true;
+  }
+  // Zones: closed surfaces around the given share of the hottest and coldest air of the region (or highest and lowest values)
+  paintZones() {
+    const m = this.api.results().mesh, F = this.field, K = FIELDS[this.opt.field]; if (!this.zm || this.zm.m !== m) { const z = zoneMesh(m), keep = new Uint8Array(m.N); this.reg.forEach(q => { keep[q] = 1; }); z.air = 0; for (let q = 0; q < m.N; q++) { if (!keep[q]) z.vol[q] = 0; z.air += z.vol[q]; } z.m = m; this.zm = z; this.zval = new Float32Array(m.N); }
+    const z = this.zm, val = this.zval, d = F.data, sh = this.opt.share / 100; for (let q = 0; q < m.N; q++) val[q] = z.vol[q] ? K.get(d, 5 * q) : 0;
+    const st = MAPS[this.opt.field === 'T' ? this.api.map || 'thermal' : K.map].stops;
+    [1, -1].forEach((sign, i) => { const thr = quantile(m, z, val, sign > 0 ? 1 - sh : sh), r = zoneSurface(m, z, val, thr, sign), g = new THREE.BufferGeometry(), M = this.zoneMeshes[i]; g.setAttribute('position', new THREE.Float32BufferAttribute(r.pos, 3)); g.setIndex(r.idx); if (r.pos.length) g.computeVertexNormals(); M.geometry.dispose(); M.geometry = g; M.material.color.set(st[sign > 0 ? st.length - 2 : 1]); });
+  }
   colour(T, out, o) { const [lo, hi] = this.range, t = Math.min(255, Math.max(0, Math.round((T - lo) / Math.max(1e-9, hi - lo) * 255))); out[o] = this.lut[4 * t]; out[o + 1] = this.lut[4 * t + 1]; out[o + 2] = this.lut[4 * t + 2]; }
   move(dt) {
     const F = this.field, P = this.P, K = this.K, v = [0, 0, 0], tv = [0, 0, 0], g = this.pts.geometry, gp = g.attributes.position.array, gc = g.attributes.rgba.array, sp = this.opt.speed, r = this.room, m = 0.6, b = this.box;
@@ -259,17 +298,17 @@ export class ARView {
       const h0 = 3 * i * K; let x = P[h0], y = P[h0 + 1], z = P[h0 + 2]; F.get(x, y, z, 1, v); const mx = x + 0.5 * dt * sp * v[0], my = y + 0.5 * dt * sp * v[1], mz = z + 0.5 * dt * sp * v[2]; F.get(mx, my, mz, 1, v); x += dt * sp * v[0]; y += dt * sp * v[1]; z += dt * sp * v[2]; this.life[i] -= dt;
       const out = x < b[0] - m || x > b[2] + m || y < b[1] - m || y > b[3] + m || z < r.lz || z > r.lz + r.H + 0.3 || !F.air(F.cell(x, y, z));
       if (this.life[i] < 0 || out) this.spawn(i); else { if (shift) P.copyWithin(h0 + 3, h0, h0 + 3 * (K - 1)); P[h0] = x; P[h0 + 1] = y; P[h0 + 2] = z; }
-      F.get(P[h0], P[h0 + 1], P[h0 + 2], 0, tv); const fade = Math.min(1, Math.max(0, this.life[i])); gp.set(P.subarray(h0, h0 + 3 * K), h0);
-      for (let k = 0; k < K; k++) { const o = 4 * (i * K + k); this.colour(tv[0], gc, o); gc[o + 3] = 255 * fade * (1 - k / K) ** 1.3; }
+      const val = this.value(P[h0], P[h0 + 1], P[h0 + 2], tv); const fade = Math.min(1, Math.max(0, this.life[i])); gp.set(P.subarray(h0, h0 + 3 * K), h0);
+      for (let k = 0; k < K; k++) { const o = 4 * (i * K + k); this.colour(val, gc, o); gc[o + 3] = Number.isFinite(val) ? 255 * fade * (1 - k / K) ** 1.3 : 0; }
     }
     g.attributes.position.needsUpdate = true; g.attributes.rgba.needsUpdate = true;
   }
   paintSlice() {
     const F = this.field, t = this.sTex, w = t.image.width, hh = t.image.height, o = t.image.data, b = this.box, z = this.room.lz + this.opt.height, v = [0, 0, 0], C = this.corners;
-    for (let j = 0; j < hh; j++) for (let i = 0; i < w; i++) { const x = b[0] + (i + 0.5) / w * (b[2] - b[0]), y = b[1] + (j + 0.5) / hh * (b[3] - b[1]), a = 4 * (i + w * j); if (inPoly(C, x, y) && F.air(F.cell(x, y, z)) && F.get(x, y, z, 0, v)) { this.colour(v[0], o, a); o[a + 3] = 135; } else o[a + 3] = 0; }
+    for (let j = 0; j < hh; j++) for (let i = 0; i < w; i++) { const x = b[0] + (i + 0.5) / w * (b[2] - b[0]), y = b[1] + (j + 0.5) / hh * (b[3] - b[1]), a = 4 * (i + w * j); const val = inPoly(C, x, y) && F.air(F.cell(x, y, z)) ? this.value(x, y, z, v) : NaN; if (Number.isFinite(val)) { this.colour(val, o, a); o[a + 3] = 135; } else o[a + 3] = 0; }
     t.needsUpdate = true; this.slice.position.z = z; this.sliceAt = this.opt.height;
   }
-  apply() { if (!this.pts) return; this.pts.visible = this.opt.flow; this.slice.visible = this.opt.slice; this.outline.visible = this.opt.outline; this.elems.visible = this.opt.elements; if (this.opt.slice) this.paintSlice(); this.legend(); }
+  apply() { if (!this.pts) return; this.pts.visible = this.opt.flow; this.slice.visible = this.opt.slice; this.outline.visible = this.opt.outline; this.elems.visible = this.opt.elements; this.cloud.visible = this.opt.cloud; this.zones.visible = this.opt.zones; if (this.opt.cloud) this.paintCloud(); if (this.opt.zones) this.paintZones(); if (this.opt.slice) this.paintSlice(); this.legend(); }
   // ------------------------------------------------------------ frame loop
   frame(t, frame) {
     const dt = Math.min(0.05, (t - (this.t0 || t)) / 1000); this.t0 = t; if (!frame) return;
@@ -284,9 +323,10 @@ export class ARView {
     const A = this.aim; this.reticle.visible = this.state !== 'view' && !!A; if (A) { this.reticle.matrix.makeTranslation(A.x, A.y, A.z); this.reticle.material.color.set(A.kind === 'floor' ? '#ffffff' : A.kind === 'ceiling' ? '#7fe0ff' : '#ff8a3d'); }
     if (this.state === 'calib') this.drawGuide(); else this.guide.visible = false;
     if ((A && A.kind) !== this.lastKind) { this.lastKind = A && A.kind; this.refresh(); }
-    const L = this.renderer.xr.getBaseLayer && this.renderer.xr.getBaseLayer(); if (this.pts && L) this.pts.material.uniforms.uH.value = (L.framebufferHeight || 1200) / 2;
+    const L = this.renderer.xr.getBaseLayer && this.renderer.xr.getBaseLayer(); if (this.pts && L) this.pts.material.uniforms.uH.value = this.cloud.material.uniforms.uH.value = (L.framebufferHeight || 1200) / 2;
     const res = this.api.results(); if (this.field && res.data && res.data !== this.dataRef) { this.field.data = this.dataRef = res.data; this.clock += 1; } // results change while a run goes on
-    if (this.field && this.model.visible) { if (this.opt.flow) this.move(dt); if (this.opt.slice && (this.sliceAt !== this.opt.height || (this.clock && (this.slow = (this.slow || 0) + dt) > 1))) { this.slow = 0; this.clock = 0; this.paintSlice(); } }
+    if (this.field && this.model.visible) { if (this.opt.flow) this.move(dt); if (this.opt.slice && (this.sliceAt !== this.opt.height || (this.clock && (this.slow = (this.slow || 0) + dt) > 1))) { this.slow = 0; this.clock = 0; this.paintSlice(); }
+      if (this.clock && (this.opt.cloud || this.opt.zones) && (this.slow2 = (this.slow2 || 0) + dt) > 2) { this.slow2 = 0; this.clock = 0; if (this.opt.cloud) this.paintCloud(); if (this.opt.zones) this.paintZones(); } }
     this.renderer.render(this.scene, this.camera);
   }
   // ------------------------------------------------------------ overlay
@@ -303,7 +343,9 @@ export class ARView {
     this.top = h('div', { className: 'artop' }, h('div', { className: 'arplanbox' }, this.plan, this.bPlan), h('div', { className: 'arside' }, rooms, h('div', { className: 'arrow2' }, this.bFloor = B('Floor', () => this.floorAgain()), B('Exit', () => this.stop()))));
     this.calibBox = h('div', { className: 'arcard arbottom' }, this.msg, this.segs = h('div', { className: 'arrow2 arseg', role: 'radiogroup', 'aria-label': 'Kind of mark' }, this.modes), h('div', { className: 'arrow2' }, this.bMark, this.bUndo, this.bDone));
     this.legendBox = h('div', { className: 'arlegend' });
-    this.viewBox = h('div', { className: 'arcard arbottom' }, h('div', { className: 'arrow2' }, tog('flow', 'Air flow'), tog('slice', 'Slice'), tog('outline', 'Outline'), tog('elements', 'Elements')), h('div', { className: 'arrow2 arslice' }, h('span', {}, 'Slice height'), hi, this.hl), h('div', { className: 'arrow2' }, sp, B('Recalibrate', () => this.recalibrate()), B('Exit', () => this.stop())));
+    const fs = h('select', { 'aria-label': 'Displayed quantity', onchange: e => { this.opt.field = e.target.value; this.scale(); this.apply(); } }, Object.entries(FIELDS).map(([k, F]) => h('option', { value: k }, F.name))); fs.value = this.opt.field;
+    const zs = h('select', { 'aria-label': 'Share of the air in each zone', onchange: e => { this.opt.share = +e.target.value; this.apply(); } }, [5, 10, 20, 30].map(v => h('option', { value: v }, `${v} % hottest and coldest`))); zs.value = String(this.opt.share); this.zs = zs;
+    this.viewBox = h('div', { className: 'arcard arbottom' }, h('div', { className: 'arrow2' }, fs, sp), h('div', { className: 'arrow2' }, tog('flow', 'Air flow'), tog('slice', 'Slice'), tog('cloud', 'Cloud'), tog('zones', 'Zones')), h('div', { className: 'arrow2 arslice' }, h('span', {}, 'Slice height'), hi, this.hl), h('div', { className: 'arrow2 arzones' }, zs), h('div', { className: 'arrow2' }, tog('outline', 'Outline'), tog('elements', 'Elements'), B('Recalibrate', () => this.recalibrate()), B('Exit', () => this.stop())));
     this.dot = h('div', { className: 'ardot' }); this.root.append(this.dot, this.top, this.calibBox, this.viewBox, this.legendBox);
   }
   refresh() {
@@ -321,9 +363,12 @@ export class ARView {
       this.modes.forEach(b => { const on = b.dataset.m === this.mode; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }); this.bFloor.hidden = fl; this.drawPlan(); this.paintMarks();
     }
     else this.viewBox.querySelectorAll('[data-k]').forEach(b => b.classList.toggle('on', !!this.opt[b.dataset.k]));
-    this.viewBox.querySelector('.arslice').hidden = !this.opt.slice;
+    this.viewBox.querySelector('.arslice').hidden = !this.opt.slice; this.viewBox.querySelector('.arzones').hidden = !this.opt.zones; this.zs.options.length && [...this.zs.options].forEach(o => { o.textContent = `${o.value} % ${this.opt.field === 'T' ? 'hottest and coldest' : 'highest and lowest'}`; });
   }
-  legend() { const [lo, hi] = this.range = this.api.range(), u = this.api.units.T; this.legendBox.replaceChildren(h('span', {}, u(hi)), h('i', { style: `background:linear-gradient(to top, ${Array.from({ length: 9 }, (_, k) => { const t = Math.round(k / 8 * 255); return `rgb(${this.lut[4 * t]},${this.lut[4 * t + 1]},${this.lut[4 * t + 2]})`; }).join(',')})` }), h('span', {}, u(lo))); }
+  legend() {
+    const [lo, hi] = this.range, K = FIELDS[this.opt.field], f = v => this.opt.field === 'T' ? this.api.units.T(v) : `${(Math.round(fieldTo(K, v) * 10 ** K.digits) / 10 ** K.digits).toFixed(K.digits)} ${fieldUnit(K)}`;
+    this.legendBox.replaceChildren(h('b', {}, K.name), h('span', {}, f(hi)), h('i', { style: `background:linear-gradient(to top, ${Array.from({ length: 9 }, (_, k) => { const t = Math.round(k / 8 * 255); return `rgb(${this.lut[4 * t]},${this.lut[4 * t + 1]},${this.lut[4 * t + 2]})`; }).join(',')})` }), h('span', {}, f(lo)));
+  }
   // Small plan of the level with the room and its numbered corners. Tap a corner to mark it next.
   frameOf() { const x = this.room.clear.map(p => p[0]), y = this.room.clear.map(p => p[1]), m = 0.6; return { x0: Math.min(...x) - m, x1: Math.max(...x) + m, y0: Math.min(...y) - m, y1: Math.max(...y) + m }; } // the room and what surrounds it
   toPx(p) { const c = this.plan, f = this.frameOf(), k = Math.min((c.width - 40) / Math.max(0.1, f.x1 - f.x0), (c.height - 40) / Math.max(0.1, f.y1 - f.y0)), ox = (c.width - k * (f.x1 - f.x0)) / 2, oy = (c.height - k * (f.y1 - f.y0)) / 2; return [ox + (p[0] - f.x0) * k, c.height - oy - (p[1] - f.y0) * k, k]; }

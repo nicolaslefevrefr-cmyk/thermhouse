@@ -153,7 +153,7 @@ const componentItem = c => ({ n: c.name, k: 'solid', s: c.size, object: q => { c
 
 // ------------------------------------------------------------------ engine
 // Files of two releases mixed by a browser cache: empty the caches, download everything again, reload once.
-const BUILD = 14; let sane = false;
+const BUILD = 15; let sane = false;
 async function repair() {
   const K = 'thermaison-repair'; try { if (sessionStorage.getItem(K) === String(BUILD)) { toast('The app is only partly updated. Close it, wait ten minutes and open it again.'); return; } sessionStorage.setItem(K, String(BUILD)); } catch (e) { return; }
   toast('Finishing the update…'); try {
@@ -553,7 +553,7 @@ async function startAR() {
   if (arView) return; if (!sim.data || !sim.mesh) { toast('Run the simulation or open a project with results first.'); return; }
   const rooms = arRooms(); if (!rooms.length) { toast('Augmented reality needs at least one closed room in the plan.'); return; }
   const pick = rooms.find(r => sel.ids.includes(r.id)) || rooms.filter(r => r.lv === scene.level).sort((a, b) => b.area - a.area)[0] || rooms[0];
-  arView = new ARView({ rooms, room: pick.id, results: () => ({ mesh: sim.mesh, data: sim.data }), scene: () => sim.C, map: view.opt.map || 'thermal', range: arRange, units: { T: v => fT(v) }, onExit: () => { arView = null; view.off = false; view.dirty = true; } });
+  arView = new ARView({ rooms, room: pick.id, results: () => ({ mesh: sim.mesh, data: sim.data }), scene: () => sim.C, map: view.opt.map || 'thermal', field: view.opt.field, share: view.opt.zHot || 10, units: { T: v => fT(v) }, onExit: () => { arView = null; view.off = false; view.dirty = true; } });
   view.off = true; try { await arView.start(); } catch (e) { arView = null; view.off = false; view.dirty = true; toast(`The camera view could not start${e && e.message ? ': ' + e.message.replace(/\.$/, '') : ''}.`); }
 }
 function arSection() {
