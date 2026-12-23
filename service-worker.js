@@ -1,6 +1,6 @@
 // App shell cache. Bump VERSION at each release (and BUILD in app.js, ENGINE_BUILD in engine.js).
 // 'reload' skips the browser's own HTTP cache, which could still hold files of the previous release.
-const VERSION = 'thermaison-13';
+const VERSION = 'thermaison-14';
 const FILES = ['./', 'index.html', 'css/style.css', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png', 'vendor/three.js',
   ...['app', 'view3d', 'chart', 'colormap', 'library', 'presets', 'mesher', 'multigrid', 'solver', 'equilibrium', 'results', 'ar', 'engine', 'worker', 'host', 'spawn', 'plan', 'plan2d', 'compile', 'units', 'zones', 'levels'].map(f => `js/${f}.js`)];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
