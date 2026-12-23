@@ -19,6 +19,31 @@ export function fitFloor(P, Q) {
   let e = 0; for (let i = 0; i < n; i++) { const X = c * u[i][0] - s * u[i][1] + tx, Z = s * u[i][0] + c * u[i][1] + tz; e += (X - Q[i][0]) ** 2 + (Z - Q[i][1]) ** 2; }
   return { c, s, tx, tz, rms: Math.sqrt(e / n), angle: t };
 }
+// General fit: corners (2 equations each) and points on walls (1 equation each: distance to the wall line).
+// obs: { k: 'c', p: [x, y], q: [X, Z] } or { k: 'e', a: [x, y], b: [x, y], q: [X, Z] }. Unknowns: rotation and translation.
+// Returns null when the marks do not fix the position yet (for example points on a single wall).
+export function fitPlan(obs, room, cams) { // room: plan polygon; cams: [X, Z] of the phone at each mark
+  if (!obs.length) return null; const U = p => [p[0], -p[1]], O = obs.map(o => o.k === 'c' ? { k: 'c', u: U(o.p), q: o.q } : (() => { const a = U(o.a), b = U(o.b), L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; return { k: 'e', a, n, q: o.q }; })());
+  const rows = (th, tx, tz) => { const c = Math.cos(th), s = Math.sin(th), R = u => [c * u[0] - s * u[1], s * u[0] + c * u[1]], dR = u => [-s * u[0] - c * u[1], c * u[0] - s * u[1]], out = [];
+    for (const o of O) { if (o.k === 'c') { const r = R(o.u), d = dR(o.u); out.push([r[0] + tx - o.q[0], d[0], 1, 0], [r[1] + tz - o.q[1], d[1], 0, 1]); }
+      else { const m = R(o.n), dm = dR(o.n), w = [o.q[0] - tx, o.q[1] - tz], d0 = o.n[0] * o.a[0] + o.n[1] * o.a[1]; out.push([m[0] * w[0] + m[1] * w[1] - d0, dm[0] * w[0] + dm[1] * w[1], -m[0], -m[1]]); } }
+    return out; };
+  const normal = R => { const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], g = [0, 0, 0]; let e = 0; for (const [r, ...J] of R) { e += r * r; for (let i = 0; i < 3; i++) { g[i] += J[i] * r; for (let j = 0; j < 3; j++) A[i][j] += J[i] * J[j]; } } return { A, g, e }; };
+  const solve3 = (A, b) => { const M = A.map((r, i) => [...r, b[i]]); for (let i = 0; i < 3; i++) { let p = i; for (let k = i + 1; k < 3; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k; [M[i], M[p]] = [M[p], M[i]]; if (Math.abs(M[i][i]) < 1e-12) return null; for (let k = 0; k < 3; k++) if (k !== i) { const f = M[k][i] / M[i][i]; for (let j = i; j < 4; j++) M[k][j] -= f * M[i][j]; } } return M.map((r, i) => r[3] / r[i]); };
+  const run = th => { let tx = 0, tz = 0; { const { A, g } = normal(rows(th, 0, 0)), x = solve3([[1, 0, 0], [0, A[1][1] + 1e-9, A[1][2]], [0, A[2][1], A[2][2] + 1e-9]], [0, -g[1], -g[2]]); if (x) { tx = x[1]; tz = x[2]; } } // best translation for this angle
+    for (let it = 0; it < 30; it++) { const { A, g } = normal(rows(th, tx, tz)), x = solve3(A.map((r, i) => r.map((v, j) => v + (i === j ? 1e-9 : 0))), g.map(v => -v)); if (!x) break; th += x[0]; tx += x[1]; tz += x[2]; if (Math.abs(x[0]) < 1e-10 && Math.abs(x[1]) + Math.abs(x[2]) < 1e-9) break; }
+    th = ((th % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI; return { e: normal(rows(th, tx, tz)).e, th, tx, tz }; };
+  const n = rows(0, 0, 0).length, sols = [], noise = 0.02; // 2 cm per aimed point
+  for (let k = 0; k < 12; k++) { const r = run(k * Math.PI / 6); if (!sols.some(q => Math.abs(Math.atan2(Math.sin(q.th - r.th), Math.cos(q.th - r.th))) < 0.05 && Math.hypot(q.tx - r.tx, q.tz - r.tz) < 0.1)) sols.push(r); }
+  const emin = Math.min(...sols.map(q => q.e)), fits = sols.filter(q => q.e <= emin + Math.max(4 * n * noise * noise, 1e-4)); // solutions that explain the marks as well as the best one
+  // The phone was inside the room at every mark: that rules out mirrored solutions
+  const inside = q => { if (!room || !cams || !cams.length) return 0; const c = Math.cos(q.th), s = Math.sin(q.th); return cams.filter(w => { const d = [w[0] - q.tx, w[1] - q.tz], u = [c * d[0] + s * d[1], -s * d[0] + c * d[1]]; return inPoly(room, u[0], -u[1]); }).length; };
+  fits.forEach(q => { q.in = inside(q); }); const top = Math.max(...fits.map(q => q.in)), keep = fits.filter(q => q.in === top).sort((a, b) => a.e - b.e), best = keep[0];
+  // Uncertainty of the position, from the normal matrix, at the scale of the room
+  const { A } = normal(rows(best.th, best.tx, best.tz)), col = k => solve3(A, [0, 1, 2].map(i => i === k ? 1 : 0)), inv = [0, 1, 2].map(col), pts = O.flatMap(o => o.k === 'c' ? [o.u] : [o.a]), cx = pts.reduce((t, p) => t + p[0], 0) / pts.length, cz = pts.reduce((t, p) => t + p[1], 0) / pts.length, Rr = Math.max(1, ...pts.map(p => Math.hypot(p[0] - cx, p[1] - cz)));
+  const err = inv.every(Boolean) && n >= 3 ? noise * Math.sqrt(Math.max(0, inv[1][1]) + Math.max(0, inv[2][2]) + Math.max(0, inv[0][0]) * Rr * Rr) : Infinity, two = keep.length > 1;
+  return { c: Math.cos(best.th), s: Math.sin(best.th), tx: best.tx, tz: best.tz, angle: best.th, rms: Math.sqrt(best.e / n), err, ok: err < 0.08 && !two, ambiguous: two, spare: n - 3 };
+}
 // Model (x, y, z), z up, to the AR frame (y up). lz: altitude of the floor of the level in the model; floorY: in AR.
 export function placement(f, floorY, lz) {
   return new THREE.Matrix4().set(f.c, f.s, 0, f.tx, 0, 0, 1, floorY - lz, f.s, -f.c, 0, f.tz, 0, 0, 0, 1);
@@ -105,7 +130,7 @@ export class ARView {
     const R = this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: false }); R.setPixelRatio(1); R.xr.enabled = true; R.xr.setReferenceSpaceType('local'); R.setClearColor(0x000000, 0);
     this.scene = new THREE.Scene(); this.camera = new THREE.PerspectiveCamera(); this.model = new THREE.Group(); this.model.matrixAutoUpdate = false; this.model.visible = false; this.scene.add(this.model);
     this.reticle = ring(0.06, '#ffffff'); this.reticle.matrixAutoUpdate = false; this.reticle.visible = false; this.scene.add(this.reticle); this.marks = new THREE.Group(); this.scene.add(this.marks);
-    this.opt = { flow: true, slice: false, outline: true, elements: true, height: 1.1, speed: 3 }; this.state = 'calib'; this.points = []; this.target = 0; this.fit = null; this.clock = 0; this.sliceAt = -1; this.hidden = false; this.hid = []; this.fy = null;
+    this.opt = { flow: true, slice: false, outline: true, elements: true, height: 1.1, speed: 3 }; this.state = 'calib'; this.points = []; this.target = 0; this.fit = null; this.clock = 0; this.sliceAt = -1; this.hidden = false; this.hid = []; this.fy = null; this.cam = null;
     this.guide = new THREE.Group(); this.scene.add(this.guide);
     await R.xr.setSession(session); const viewer = await session.requestReferenceSpace('viewer'); this.hits = await session.requestHitTestSource({ space: viewer });
     session.addEventListener('end', () => this.cleanup());
@@ -118,27 +143,41 @@ export class ARView {
   }
   // ------------------------------------------------------------ room and registration
   setRoom(r) {
-    this.room = r; this.points = []; this.target = 0; this.fit = null; this.hidden = false; this.hid = []; this.model.visible = false; this.marks.clear(); this.state = 'calib'; this.built = null;
-    this.corners = r.clear.map(p => [p[0], p[1]]); this.drawPlan(); this.refresh();
+    this.room = r; this.points = []; this.fit = null; this.hidden = false; this.hid = []; this.model.visible = false; this.marks.clear(); this.built = null;
+    this.corners = r.clear.map(p => [p[0], p[1]]); const C = this.corners, len = i => Math.hypot(C[(i + 1) % C.length][0] - C[i][0], C[(i + 1) % C.length][1] - C[i][1]);
+    this.tg = { k: 'e', i: C.map((_, i) => i).sort((a, b) => len(b) - len(a))[0] }; // start with the longest wall
+    this.state = this.fy === null ? 'floor' : 'calib'; this.drawPlan(); this.refresh();
   }
-  // Aimed point on the floor (X, Z in the AR frame). At the ceiling, the point is brought down to the floor.
+  edge(i) { const C = this.corners; return [C[i], C[(i + 1) % C.length]]; }
+  wallName(i) { return String.fromCharCode(65 + i % 26); }
+  setFloor() { const p = this.aim; if (!p || p.kind !== 'floor') { this.say('Aim at a clear patch of floor until the white ring appears.'); return; } this.fy = p.y; this.points = []; this.marks.clear(); this.solve(); this.state = 'calib'; this.refresh(); }
+  floorAgain() { this.fy = null; this.state = 'floor'; this.hidden = false; this.hid = []; this.points = []; this.marks.clear(); this.solve(); this.refresh(); }
+  // Marks the aimed point: a corner, or any point where the target wall meets the floor or the ceiling
   mark() {
-    const p = this.aim; if (!p || p.kind === 'wall') { this.say(p ? 'That is a wall. Aim at the floor where it meets the wall, or at the edge along the ceiling.' : 'Aim the centre dot at the floor until the white ring appears.'); return; }
-    if (this.hidden) { this.hid.push([p.x, p.z]); if (this.hid.length < 4) { this.refresh(); return; } const c = crossing(...this.hid); if (!c) { this.hid.length = 2; this.say('These two walls do not cross: mark two points on the other wall of the corner.'); return; } this.hidden = false; this.hid = []; this.put(c[0], this.fy, c[1], true); return; }
-    this.put(p.x, p.kind === 'floor' ? p.y : this.fy, p.z, false);
+    if (this.state === 'floor') { this.setFloor(); return; }
+    const p = this.aim; if (!p || p.kind === 'wall') { this.say(p ? 'That is the middle of a wall: aim at its foot, or at its top along the ceiling.' : 'Aim the centre dot at the floor, or up at the ceiling edge.'); return; }
+    if (this.hidden) { this.hid.push([p.x, p.z]); if (this.hid.length < 4) { this.refresh(); return; } const c = crossing(...this.hid); if (!c) { this.hid.length = 2; this.say('These two walls do not cross: mark two points on the other wall of the corner.'); return; } this.hidden = false; this.hid = []; this.put(c[0], c[1], true); return; }
+    this.put(p.x, p.z, false);
   }
-  put(X, Y, Z, hidden) {
-    this.points = this.points.filter(q => q.i !== this.target); this.points.push({ i: this.target, X, Y, Z, hidden });
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 8), new THREE.MeshBasicMaterial({ color: hidden ? '#3d8bff' : '#1fa187', depthTest: false })); dot.position.set(X, Y, Z); dot.userData.i = this.target; this.marks.children.filter(m => m.userData.i === this.target).forEach(m => this.marks.remove(m)); this.marks.add(dot);
+  put(X, Z, hidden) {
+    const t = this.tg; if (t.k === 'c') this.drop(q => q.k === 'c' && q.i === t.i); const id = (this.nid = (this.nid || 0) + 1);
+    this.points.push({ k: t.k, i: t.i, X, Z, cam: this.cam ? [...this.cam] : null, hidden, id }); const Y = this.fy;
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 8), new THREE.MeshBasicMaterial({ color: hidden ? '#3d8bff' : t.k === 'c' ? '#1fa187' : '#ffd43b', depthTest: false })); dot.position.set(X, this.aim && this.aim.kind === 'ceiling' && !hidden ? this.aim.y : Y, Z); dot.userData.id = id; this.marks.add(dot);
     this.solve(); this.next();
   }
-  hide() { this.hidden = !this.hidden; this.hid = []; this.refresh(); }
-  next() { const n = this.corners.length, used = new Set(this.points.map(q => q.i)); for (let k = 1; k <= n; k++) { const i = (this.target + k) % n; if (!used.has(i)) { this.target = i; break; } } this.refresh(); }
-  undo() { if (this.hidden && this.hid.length) { this.hid.pop(); this.refresh(); return; } const q = this.points.pop(); if (!q) return; this.marks.children.filter(m => m.userData.i === q.i).forEach(m => this.marks.remove(m)); this.target = q.i; this.solve(); }
+  drop(f) { for (const q of this.points.filter(f)) this.marks.children.filter(m => m.userData.id === q.id).forEach(m => this.marks.remove(m)); this.points = this.points.filter(q => !f(q)); }
+  hide() { if (this.tg.k !== 'c') return; this.hidden = !this.hidden; this.hid = []; this.refresh(); }
+  next() {
+    const n = this.corners.length, t = this.tg;
+    if (t.k === 'c') { const used = new Set(this.points.filter(q => q.k === 'c').map(q => q.i)); for (let k = 1; k <= n; k++) { const i = (t.i + k) % n; if (!used.has(i)) { this.tg = { k: 'c', i }; break; } } }
+    else if (this.points.filter(q => q.k === 'e' && q.i === t.i).length >= 2) this.tg = { k: 'e', i: (t.i + 1) % n }; // two points per wall, then the next wall
+    this.refresh();
+  }
+  undo() { if (this.hidden && this.hid.length) { this.hid.pop(); this.refresh(); return; } const q = this.points[this.points.length - 1]; if (!q) return; this.drop(x => x.id === q.id); this.tg = { k: q.k, i: q.i }; this.solve(); }
   solve() {
-    const P = this.points; this.fit = P.length >= 2 ? fitFloor(P.map(q => this.corners[q.i]), P.map(q => [q.X, q.Z])) : null;
-    if (this.fit) { const span = Math.max(...P.flatMap(a => P.map(b => Math.hypot(this.corners[a.i][0] - this.corners[b.i][0], this.corners[a.i][1] - this.corners[b.i][1])))); this.fit.span = span; this.floorY = P.reduce((s, q) => s + q.Y, 0) / P.length; this.fy = this.floorY; this.model.matrix.copy(placement(this.fit, this.floorY, this.room.lz)); this.model.matrixWorldNeedsUpdate = true; this.model.visible = true; this.build(); }
-    else this.model.visible = false;
+    const P = this.points, obs = P.map(q => q.k === 'c' ? { k: 'c', p: this.corners[q.i], q: [q.X, q.Z] } : (([a, b]) => ({ k: 'e', a, b, q: [q.X, q.Z] }))(this.edge(q.i)));
+    this.fit = P.length && this.fy !== null ? fitPlan(obs, this.corners, P.filter(q => q.cam).map(q => q.cam)) : null; const f = this.fit;
+    if (f && !f.ambiguous && f.err < 0.5) { this.model.matrix.copy(placement(f, this.fy, this.room.lz)); this.model.matrixWorldNeedsUpdate = true; this.model.visible = true; this.build(); } else this.model.visible = false;
     this.refresh();
   }
   // Hidden corner: the walls marked so far, extended so that one sees them cross, and the corner they give
@@ -148,8 +187,8 @@ export class ARView {
     if (q[1]) line(q[0], q[1], '#ffd43b'); if (q[3]) line(q[2], q[3], '#ffd43b'); this.hid.forEach(p => B.add(P3(p), [p[0], y + 0.12, p[1]], 0.03, '#ffd43b'));
     const c = q.length === 4 ? crossing(...q) : null; if (c) { B.add(P3(c), [c[0], y + (this.room.H || 2.5), c[1]], 0.02, '#3d8bff'); const r = ring(0.1, '#3d8bff'); r.position.set(c[0], y, c[1]); G.add(r); } this.cross = c; G.add(B.mesh());
   }
-  done() { if (!this.fit) return; this.state = 'view'; this.hidden = false; this.hid = []; this.reticle.visible = false; this.marks.visible = false; this.refresh(); }
-  recalibrate() { this.state = 'calib'; this.marks.visible = true; this.refresh(); }
+  done() { if (!this.fit || !this.fit.ok) return; this.state = 'view'; this.hidden = false; this.hid = []; this.reticle.visible = false; this.marks.visible = false; this.refresh(); }
+  recalibrate() { this.state = this.fy === null ? 'floor' : 'calib'; this.marks.visible = true; this.refresh(); }
   // ------------------------------------------------------------ scene content, in model coordinates
   build() {
     const r = this.room, key = r.id; if (this.built === key) return; this.built = key; this.model.clear();
@@ -174,14 +213,14 @@ export class ARView {
   }
   // Walls, doors, windows and objects of the level, from the scene the results were computed on (absolute coordinates)
   elements() {
-    const G = new THREE.Group(), B = new Bars(), sc = this.api.scene(), lv = this.room.lv, fT = this.api.units.T, inside = p => { const b = this.box, m = 0.4; return p[0] > b[0] - m && p[0] < b[2] + m && p[1] > b[1] - m && p[1] < b[3] + m; };
+    const G = new THREE.Group(), B = new Bars(), sc = this.api.scene(), O = sc.origin || [0, 0, 0], lv = this.room.lv, fT = this.api.units.T, inside = p => { const b = this.box, m = 0.4; return p[0] > b[0] - m && p[0] < b[2] + m && p[1] > b[1] - m && p[1] < b[3] + m; };
     const frame = o => { const t = (o.rotZ || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), h = o.size.map(v => v / 2); return { X: [c * h[0], s * h[0], 0], Y: [-s * h[1], c * h[1], 0], Z: [0, 0, h[2]], p: o.pos }; };
     const at = (f, i, j, k) => [0, 1, 2].map(d => f.p[d] + i * f.X[d] + j * f.Y[d] + k * f.Z[d]);
     const box = (f, w, color, alpha) => { for (const [a, b] of [[[-1, -1, -1], [1, -1, -1]], [[-1, 1, -1], [1, 1, -1]], [[-1, -1, 1], [1, -1, 1]], [[-1, 1, 1], [1, 1, 1]], [[-1, -1, -1], [-1, 1, -1]], [[1, -1, -1], [1, 1, -1]], [[-1, -1, 1], [-1, 1, 1]], [[1, -1, 1], [1, 1, 1]], [[-1, -1, -1], [-1, -1, 1]], [[1, -1, -1], [1, -1, 1]], [[-1, 1, -1], [-1, 1, 1]], [[1, 1, -1], [1, 1, 1]]]) B.add(at(f, ...a), at(f, ...b), w, color, alpha); };
     const faces = (o, f) => { for (const [k, q] of Object.entries(o.faces || {})) { if (!q || !q.type) continue; const col = FACE[q.type] || (['temp', 'power', 'flux'].includes(q.type) ? ((q.type === 'temp' ? q.T >= 20 : (q.P ?? q.q ?? 0) >= 0) ? HOT : COLD) : null); if (!col) continue;
       const d = 'xyz'.indexOf(k[0]), sg = k[1] === '+' ? 1 : -1, E = [f.X, f.Y, f.Z], o2 = [0, 1, 2].filter(i => i !== d); if (d < 0) continue; const c = [0, 1, 2].map(i => f.p[i] + sg * 1.01 * E[d][i]); G.add(quad(c, E[o2[0]], E[o2[1]], col, 0.45)); } };
-    for (const o of sc.objects) {
-      if (o.lv !== lv || o.disabled) continue; const f = o.size && o.pos ? frame(o) : null; if (!f) continue;
+    for (const o0 of sc.objects) { // the computed scene is shifted so that it starts at 0: back to plan coordinates
+      if (o0.lv !== lv || o0.disabled || !o0.pos) continue; const o = { ...o0, pos: o0.pos.map((v, i) => v + O[i]) }; const f = o.size && o.pos ? frame(o) : null; if (!f) continue;
       if (o.src === 'wall') { const near = inside(o.pos); box(f, near ? 0.008 : 0.006, '#ffffff', near ? 0.3 : 0.18); faces(o, f); continue; }
       if (o.src === 'opening') { const glass = /^glass/.test(o.material || ''), col = o.kind === 'opening' ? '#7bd389' : glass ? '#5fb4ff' : '#ffb347', near = inside(o.pos); box(f, near ? 0.012 : 0.008, col, near ? 0.9 : 0.5); faces(o, f); continue; }
       if (o.src === 'stairs') { box(f, 0.008, PASSIVE, 0.5); continue; }
@@ -222,12 +261,13 @@ export class ARView {
     const dt = Math.min(0.05, (t - (this.t0 || t)) / 1000); this.t0 = t; if (!frame) return;
     const ref = this.renderer.xr.getReferenceSpace(), hs = this.hits ? frame.getHitTestResults(this.hits) : []; this.hit = null;
     if (hs.length) { const pose = hs[0].getPose(ref); if (pose) { const M = new THREE.Matrix4().fromArray(pose.transform.matrix), up = new THREE.Vector3().setFromMatrixColumn(M, 1); this.hit = { x: M.elements[12], y: M.elements[13], z: M.elements[14], flat: up.y > 0.85 }; } }
-    // What the centre of the screen aims at: the floor, the edge along the ceiling (ray met with the ceiling plane), or a wall
-    const vp = frame.getViewerPose(ref); this.aim = null; if (this.hit && this.hit.flat && !this.points.length) this.fy = this.fy === null ? this.hit.y : Math.min(this.fy, this.hit.y); // the floor is the lowest flat surface seen
-    if (this.hit && this.hit.flat && Math.abs(this.hit.y - this.fy) < 0.25) this.aim = { ...this.hit, kind: 'floor' };
-    else if (vp && this.fy !== null) { const m = vp.transform.matrix, o = [m[12], m[13], m[14]], d = [-m[8], -m[9], -m[10]], top = this.fy + this.room.H, t = (top - o[1]) / d[1]; if (d[1] > 0.15 && t > 0.3 && t < 9) this.aim = { x: o[0] + t * d[0], y: top, z: o[2] + t * d[2], kind: 'ceiling' }; }
+    // What the centre of the screen aims at: the floor, the line where walls meet the ceiling (ray met with the ceiling plane), or a wall
+    const vp = frame.getViewerPose(ref); this.aim = null; let up = false;
+    if (vp) { const m = vp.transform.matrix, o = [m[12], m[13], m[14]], d = [-m[8], -m[9], -m[10]]; this.cam = [o[0], o[2]]; up = d[1] > 0.12;
+      if (up && this.fy !== null && this.state !== 'floor') { const top = this.fy + this.room.H, t = (top - o[1]) / d[1]; if (t > 0.3 && t < 9) this.aim = { x: o[0] + t * d[0], y: top, z: o[2] + t * d[2], kind: 'ceiling' }; } }
+    if (!this.aim && !up && this.hit && this.hit.flat && (this.fy === null || this.state === 'floor' || Math.abs(this.hit.y - this.fy) < 0.25)) this.aim = { ...this.hit, kind: 'floor' };
     if (!this.aim && this.hit) this.aim = { ...this.hit, kind: 'wall' };
-    const A = this.aim; this.reticle.visible = this.state === 'calib' && !!A; if (A) { this.reticle.matrix.makeTranslation(A.x, A.y, A.z); this.reticle.material.color.set(A.kind === 'floor' ? '#ffffff' : A.kind === 'ceiling' ? '#7fe0ff' : '#ff8a3d'); }
+    const A = this.aim; this.reticle.visible = this.state !== 'view' && !!A; if (A) { this.reticle.matrix.makeTranslation(A.x, A.y, A.z); this.reticle.material.color.set(A.kind === 'floor' ? '#ffffff' : A.kind === 'ceiling' ? '#7fe0ff' : '#ff8a3d'); }
     if (this.state === 'calib') this.drawGuide(); else this.guide.visible = false;
     if ((A && A.kind) !== this.lastKind) { this.lastKind = A && A.kind; this.refresh(); }
     const L = this.renderer.xr.getBaseLayer && this.renderer.xr.getBaseLayer(); if (this.pts && L) this.pts.material.uniforms.uH.value = (L.framebufferHeight || 1200) / 2;
@@ -246,21 +286,23 @@ export class ARView {
     const hi = h('input', { type: 'range', min: 0.1, max: 2.4, step: 0.05, value: this.opt.height, oninput: e => { this.opt.height = Math.min(+e.target.value, this.room.H - 0.05); this.hl.textContent = `${this.opt.height.toFixed(2)} m`; } }); this.hl = h('span', {}, `${this.opt.height.toFixed(2)} m`);
     const sp = h('select', { 'aria-label': 'Speed of the trails', onchange: e => { this.opt.speed = +e.target.value; } }, [[1, 'Real speed'], [3, 'Speed ×3'], [10, 'Speed ×10']].map(([v, t]) => h('option', { value: v }, t))); sp.value = String(this.opt.speed);
     this.bHide = B('Hidden corner', () => this.hide()); this.bPlan = h('button', { className: 'arzoom', 'aria-label': 'Enlarge the plan', onclick: () => { this.top.classList.toggle('big'); this.drawPlan(); } }, '⤢');
-    this.top = h('div', { className: 'artop' }, h('div', { className: 'arplanbox' }, this.plan, this.bPlan), h('div', { className: 'arside' }, rooms, B('Exit', () => this.stop())));
+    this.top = h('div', { className: 'artop' }, h('div', { className: 'arplanbox' }, this.plan, this.bPlan), h('div', { className: 'arside' }, rooms, h('div', { className: 'arrow2' }, this.bFloor = B('Floor', () => this.floorAgain()), B('Exit', () => this.stop()))));
     this.calibBox = h('div', { className: 'arcard arbottom' }, this.msg, h('div', { className: 'arrow2' }, this.bMark, this.bHide), h('div', { className: 'arrow2' }, this.bUndo, this.bDone));
     this.legendBox = h('div', { className: 'arlegend' });
     this.viewBox = h('div', { className: 'arcard arbottom' }, h('div', { className: 'arrow2' }, tog('flow', 'Air flow'), tog('slice', 'Slice'), tog('outline', 'Outline'), tog('elements', 'Elements')), h('div', { className: 'arrow2 arslice' }, h('span', {}, 'Slice height'), hi, this.hl), h('div', { className: 'arrow2' }, sp, B('Recalibrate', () => this.recalibrate()), B('Exit', () => this.stop())));
     this.dot = h('div', { className: 'ardot' }); this.root.append(this.dot, this.top, this.calibBox, this.viewBox, this.legendBox);
   }
   refresh() {
-    if (!this.calibBox) return; const calib = this.state === 'calib', n = this.points.length, f = this.fit; this.calibBox.hidden = this.top.hidden = !calib; this.dot.hidden = !calib; this.viewBox.hidden = calib; this.legendBox.hidden = calib;
+    if (!this.calibBox) return; const calib = this.state !== 'view', n = this.points.length, f = this.fit; this.calibBox.hidden = this.top.hidden = !calib; this.dot.hidden = !calib; this.viewBox.hidden = calib; this.legendBox.hidden = calib;
     if (calib) {
-      const c = this.target + 1, A = this.aim, where = A && A.kind === 'ceiling' ? ' Aiming along the ceiling.' : A && A.kind === 'wall' ? ' Aim lower, at the floor.' : '', k = this.hid.length;
-      if (this.hidden) this.say([`Hidden corner ${c}: aim at the foot of one of its two walls, a first point.`, 'Second point on the same wall, far from the first.', 'Now the other wall of the corner: a first point.', `Second point on that wall. The blue ring shows corner ${c}.`][k] + (k ? '' : ' The edge along the ceiling works too.') + where);
-      else this.say((n < 2 || !f ? `Corner ${c} (orange on the plan): aim the centre dot at the floor where the walls meet, then Mark.${n ? ' One more, far from the first.' : ' Hidden by furniture? Tap Hidden corner, or another corner on the plan.'}`
-        : f.span < 1.2 ? 'These corners are close together: mark one further away.' : `The outline sits on the room${n > 2 ? `, within ${Math.round(f.rms * 100)} cm` : ''}. ${n > 2 && f.rms > 0.12 ? 'That is a lot: undo a wrong corner.' : `Check the lines against the walls, then Done. Or mark corner ${c}.`}`) + where);
-      this.bMark.textContent = this.hidden ? `Mark point ${k + 1} of 4` : 'Mark this corner'; this.bHide.textContent = this.hidden ? 'Visible corner' : 'Hidden corner'; this.bHide.classList.toggle('on', this.hidden); this.bUndo.disabled = !n && !k;
-      this.bDone.disabled = n < 2; this.drawPlan();
+      const A = this.aim, t = this.tg, k = this.hid.length, name = t.k === 'c' ? `corner ${t.i + 1}` : `wall ${this.wallName(t.i)}`, where = A && A.kind === 'ceiling' ? ' Aiming along the ceiling.' : A && A.kind === 'wall' ? ' Aim at the top or the foot of the wall.' : '';
+      if (this.state === 'floor') this.say('First the floor: aim at a clear patch of floor until the white ring appears, then tap Set floor.');
+      else if (this.hidden) this.say([`Hidden ${name}: aim at the foot or the top of one of its two walls, a first point.`, 'Second point on the same wall, far from the first.', 'Now the other wall of the corner: a first point.', `Second point on that wall. The blue ring shows ${name}.`][k] + where);
+      else { const what = t.k === 'c' ? `Corner ${t.i + 1}: aim where its walls meet the ceiling (usually easier to see) or the floor, then Mark.` : `Wall ${this.wallName(t.i)} (orange): aim at any point of the line where it meets the ceiling or the floor, then Mark.`;
+        const st = !n ? ' Tap a wall or a corner on the plan to choose. Two points on each of two walls are enough.' : !f || f.ambiguous || !isFinite(f.err) ? ' Not placed yet: mark points on another wall, or a corner.' : f.rms > 0.1 ? ` A mark does not agree with the others (${Math.round(f.rms * 100)} cm): undo it.` : f.ok ? ` Placed within about ${Math.max(1, Math.round(f.err * 100))} cm. Check the white lines on the walls, then Done.` : ` Placed within about ${Math.round(f.err * 100)} cm only: add a point on another wall.`;
+        this.say(what + st + where); }
+      const fl = this.state === 'floor'; this.bMark.textContent = fl ? 'Set floor' : this.hidden ? `Mark point ${k + 1} of 4` : 'Mark'; this.bHide.hidden = fl; this.bHide.disabled = t.k !== 'c'; this.bHide.textContent = this.hidden ? 'Visible corner' : 'Hidden corner'; this.bHide.classList.toggle('on', this.hidden); this.bUndo.disabled = fl || (!n && !k);
+      this.bDone.disabled = !f || !f.ok || this.state === 'floor'; this.bFloor.hidden = this.state === 'floor'; this.drawPlan();
     }
     else this.viewBox.querySelectorAll('[data-k]').forEach(b => b.classList.toggle('on', !!this.opt[b.dataset.k]));
     this.viewBox.querySelector('.arslice').hidden = !this.opt.slice;
@@ -274,7 +316,20 @@ export class ARView {
     g.lineCap = 'butt'; g.strokeStyle = '#9aa8b2'; for (const w of r.walls) { const a = this.toPx(w.a), b = this.toPx(w.b); g.lineWidth = Math.max(2, w.t * k); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
     g.beginPath(); r.clear.forEach((p, i) => { const q = this.toPx(p); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); g.closePath(); g.fillStyle = '#e4f1ef'; g.fill(); g.strokeStyle = '#17242e'; g.lineWidth = 2 * z; g.stroke();
     for (const o of r.openings) { const a = this.toPx(o.a), b = this.toPx(o.b); g.strokeStyle = o.type === 'window' ? '#2f8fe0' : '#c77a22'; g.lineWidth = 4 * z; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
-    this.corners.forEach((p, i) => { const q = this.toPx(p), on = i === this.target; g.fillStyle = on ? '#e8590c' : done.has(i) ? '#1fa187' : '#ffffff'; g.strokeStyle = '#17242e'; g.lineWidth = 1.5 * z; g.beginPath(); g.arc(q[0], q[1], (on ? 12 : 10) * z, 0, 7); g.fill(); g.stroke(); g.fillStyle = on || done.has(i) ? '#ffffff' : '#17242e'; g.font = `bold ${Math.round(12 * z)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), q[0], q[1] + 1); }); g.restore();
+    const t = this.tg, C = this.corners, cnt = i => this.points.filter(q => q.k === 'e' && q.i === i).length, cdone = new Set(this.points.filter(q => q.k === 'c').map(q => q.i));
+    C.forEach((p, i) => { const [a, b] = this.edge(i), A = this.toPx(a), B = this.toPx(b), on = t.k === 'e' && t.i === i, m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], L = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1, nx = -(B[1] - A[1]) / L, ny = (B[0] - A[0]) / L;
+      if (on || cnt(i)) { g.strokeStyle = on ? '#e8590c' : '#d4a017'; g.lineWidth = (on ? 5 : 3.5) * z; g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); g.stroke(); }
+      const ix = m[0] - 11 * z * nx * Math.sign(nx * (this.toPx(this.mid())[0] - m[0]) + ny * (this.toPx(this.mid())[1] - m[1]) || 1) * -1, iy = m[1] - 11 * z * ny * Math.sign(nx * (this.toPx(this.mid())[0] - m[0]) + ny * (this.toPx(this.mid())[1] - m[1]) || 1) * -1;
+      g.fillStyle = on ? '#e8590c' : '#5b6b76'; g.font = `bold ${Math.round(10 * z)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(this.wallName(i) + (cnt(i) ? ` ${cnt(i)}` : ''), ix, iy); });
+    C.forEach((p, i) => { const q = this.toPx(p), on = t.k === 'c' && t.i === i, dn = cdone.has(i); g.fillStyle = on ? '#e8590c' : dn ? '#1fa187' : '#ffffff'; g.strokeStyle = '#17242e'; g.lineWidth = 1.5 * z; g.beginPath(); g.arc(q[0], q[1], (on ? 10 : 8) * z, 0, 7); g.fill(); g.stroke(); g.fillStyle = on || dn ? '#ffffff' : '#17242e'; g.font = `bold ${Math.round(10 * z)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), q[0], q[1] + 1); });
+    const f = this.fit; if (f && !f.ambiguous) for (const q of this.points) { const d = [q.X - f.tx, q.Z - f.tz], u = [f.c * d[0] + f.s * d[1], -f.s * d[0] + f.c * d[1]], P = this.toPx([u[0], -u[1]]); g.fillStyle = q.k === 'c' ? '#1fa187' : '#d4a017'; g.beginPath(); g.arc(P[0], P[1], 3.5 * z, 0, 7); g.fill(); } // where the marks fall on the plan
+    g.restore();
   }
-  pickCorner(e) { const c = this.plan, b = c.getBoundingClientRect(), x = (e.clientX - b.left) * c.width / b.width, y = (e.clientY - b.top) * c.height / b.height; let best = -1, d = 26 * c.width / b.width; this.corners.forEach((p, i) => { const q = this.toPx(p), s = Math.hypot(q[0] - x, q[1] - y); if (s < d) { d = s; best = i; } }); if (best >= 0) { this.target = best; this.refresh(); } }
+  mid() { const C = this.corners; return [C.reduce((t, p) => t + p[0], 0) / C.length, C.reduce((t, p) => t + p[1], 0) / C.length]; }
+  pickCorner(e) { // a corner if the tap is close to one, otherwise the nearest wall
+    const c = this.plan, b = c.getBoundingClientRect(), x = (e.clientX - b.left) * c.width / b.width, y = (e.clientY - b.top) * c.height / b.height, z = c.width / b.width; let best = null, d = 22 * z;
+    this.corners.forEach((p, i) => { const q = this.toPx(p), s2 = Math.hypot(q[0] - x, q[1] - y); if (s2 < d) { d = s2; best = { k: 'c', i }; } });
+    if (!best) { d = 26 * z; this.corners.forEach((_, i) => { const [a, bb] = this.edge(i), A = this.toPx(a), B = this.toPx(bb), vx = B[0] - A[0], vy = B[1] - A[1], L2 = vx * vx + vy * vy || 1, t = Math.max(0, Math.min(1, ((x - A[0]) * vx + (y - A[1]) * vy) / L2)), s2 = Math.hypot(A[0] + t * vx - x, A[1] + t * vy - y); if (s2 < d) { d = s2; best = { k: 'e', i }; } }); }
+    if (best) { this.tg = best; this.hidden = false; this.hid = []; this.refresh(); }
+  }
 }

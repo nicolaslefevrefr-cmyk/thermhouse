@@ -153,7 +153,7 @@ const componentItem = c => ({ n: c.name, k: 'solid', s: c.size, object: q => { c
 
 // ------------------------------------------------------------------ engine
 // Files of two releases mixed by a browser cache: empty the caches, download everything again, reload once.
-const BUILD = 12; let sane = false;
+const BUILD = 13; let sane = false;
 async function repair() {
   const K = 'thermaison-repair'; try { if (sessionStorage.getItem(K) === String(BUILD)) { toast('The app is only partly updated. Close it, wait ten minutes and open it again.'); return; } sessionStorage.setItem(K, String(BUILD)); } catch (e) { return; }
   toast('Finishing the update…'); try {
